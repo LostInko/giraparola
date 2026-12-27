@@ -1,28 +1,19 @@
 /* =====================================================================
    GIRAPAROLA ENGINE (requires phrases.js loaded beforehand)
-   1. Constants & utilities
-   2. Web Audio synthesizer
-   3. Global game state
-   4. Board layout, puzzle picker & crossword generator
-   5. Show progression & phase starters
-   6. Letter guessing, turns, Jolly & Mystery wedge
-   7. Solving, buzzers, toss-up, crossword & grand finale
-   8. Unified 1-second clock
-   9. Screen & component renderers
-   10. Setup lobby, intro, options modal & ending screen
-   11. Canvas wheel drawing, spin animation & confetti
-   12. Phone controller sync (server.py)
-   13. Keyboard shortcuts & boot
+   Game structure:
+     Round 1: Fast toss-up -> N classic manches (1 conductor per manche)
+     Round 2: Fast toss-up -> N classic manches (1 conductor per manche)
+     Cruciverba (numbered clues + solver badges)
+     Choice: Gran Finale (3 games -> green envelopes) OR Kahoot leaderboard
    ===================================================================== */
 
 /* ---------- 1. Constants & utilities ---------- */
-const COLS = 14, ROWS = 4;                  // Puzzle board dimensions
-const VOW = "AEIOU";                        // Vowels (cost money during normal rounds)
-const ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"; // Full keyboard alphabet
-const FREE = [..."RSTLNE"];                 // Free letters gifted in the Grand Finale
-const PC = ["#ff5d52", "#ffc83d", "#46d6a5", "#5ab4ff", "#d58bff", "#ff9f43"]; // Up to 6 player colors
+const COLS = 14, ROWS = 4;
+const VOW = "AEIOU";
+const ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const FREE = [..."RSTLNE"];
+const PC = ["#ff5d52", "#ffc83d", "#46d6a5", "#5ab4ff", "#d58bff", "#ff9f43"];
 
-// The 24 wedges on the wheel in clockwise order
 const W = [
   500, 200, 700, "BANCAROTTA", 300, 600, "PASSA", 100,
   800, "EXPRESS", 400, 200, 1000, "JOLLY", 500, 300,
@@ -31,8 +22,6 @@ const W = [
 
 const $ = s => document.querySelector(s);
 const app = $("#app");
-
-// Escape user-provided text before inserting into HTML template strings
 const E = s => String(s).replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
 const fmt = n => n.toLocaleString("it-IT") + " €";
 const base = c => c.normalize("NFD")[0].toUpperCase();
@@ -41,6 +30,7 @@ const rnd = a => a[Math.random() * a.length | 0];
 const shuffle = a => [...a].sort(() => Math.random() - .5);
 const load = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const reducedMotion = () => window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /* ---------- 2. Web Audio synthesizer ---------- */
 let ac, mute = false;
@@ -64,18 +54,48 @@ function tone(f, d = .1, t = 0, type = "triangle", v = .15) {
 
 const snd = {
   tick: () => tone(900, .03, 0, "square", .05),
-  ding: i => tone(880 + i * 40, .35, i * .25),
+  ding: i => tone(880 + i * 45, .35, i * .02),
+  hit: () => tone(660, .18, 0, "triangle", .18),
   bad: () => tone(130, .6, 0, "sawtooth", .2),
   buzz: () => tone(440, .25, 0, "square"),
+  drum: () => tone(110, .12, 0, "triangle", .22),
+  podium: rank => {
+    if (rank === 3) [330, 392, 494].forEach((f, i) => tone(f, .25, i * .1));
+    else if (rank === 2) [392, 494, 587, 659].forEach((f, i) => tone(f, .28, i * .1));
+    else [392, 523, 659, 784, 659, 784, 1047].forEach((f, i) => tone(f, .35, i * .12));
+  },
   win: () => [392, 494, 587, 784, 659, 784, 988].forEach((f, i) => tone(f, .3, i * .13)),
   crac: () => [400, 300, 200, 100].forEach((f, i) => tone(f, .25, i * .18, "sawtooth"))
 };
 
 /* ---------- 3. Global game state ---------- */
-let paused = false, G = null, R = null, names = [], angle = 0, net = null, hostGen = 0;
+let paused = false, G = null, R = null, names = [], angle = 0, net = null, hostGen = 0, leadToken = 0;
 
 const VOWEL = () => (G && G.vow) || 500;
-const preset = h => ({ hard: h, secs: h ? 30 : 0, fin: h ? 10 : 15, buzzs: h ? 20 : 30 });
+const preset = h => ({ hard: h, secs: h ? 30 : 0, fin: h ? 20 : 30, buzzs: h ? 20 : 30 });
+
+/* Helper: return next non-conductor player index (stays on sole contestant when N === 2) */
+function nextContestant(cur, cond) {
+  const n = G.p.length;
+  if (n <= 1) return 0;
+  let idx = (cur + 1) % n;
+  if (idx === cond) idx = (idx + 1) % n;
+  return idx;
+}
+
+/* Helper: compute the starting contestant for a manche without landing on its conductor */
+function firstContestant(cond, baseIdx) {
+  const n = G.p.length;
+  if (n <= 1) return 0;
+  const idx = ((baseIdx % n) + n) % n;
+  return idx === cond ? (idx + 1) % n : idx;
+}
+
+/* Helper: compute the conductor index for the current round block & manche (everyone conducts once per round) */
+function conductorFor(block, m) {
+  const n = G.p.length;
+  return n >= 2 ? (block - 1 + m - 1) % n : -1;
+}
 
 /* ---------- 4. Board layout, puzzle picker & crossword generator ---------- */
 function layout(text) {
@@ -88,6 +108,19 @@ function layout(text) {
     else L.push(w);
   }
   return L.length <= ROWS ? L : null;
+}
+
+/** Build the flat 56-cell (14x4) character array for a puzzle phrase. */
+function boardCells(text) {
+  const L = layout(text.toUpperCase());
+  const c = Array(COLS * ROWS).fill("");
+  if (!L) return c;
+  const top = Math.floor((ROWS - L.length) / 2);
+  L.forEach((l, r) => {
+    const s = Math.floor((COLS - l.length) / 2);
+    [...l].forEach((ch, i) => c[(top + r) * COLS + s + i] = ch);
+  });
+  return c;
 }
 
 function pick(kind) {
@@ -103,7 +136,6 @@ function pick(kind) {
 
   const ok = all.filter(x => layout(x[1].toUpperCase()));
   let free = ok.filter(x => !used.includes(x[1]));
-
   if (!free.length) {
     used = used.filter(u => !ok.some(x => x[1] === u));
     free = ok;
@@ -111,7 +143,6 @@ function pick(kind) {
 
   const own = free.filter(x => G.custom.some(c => c[1] === x[1]));
   let c = own.length && Math.random() < .6 ? own : free;
-
   if (G.hard && kind !== "mondo") {
     const h = c.filter(x => clean(x[1]).length >= 18);
     if (h.length) c = h;
@@ -126,13 +157,15 @@ function pick(kind) {
 const puzzle = k => ({
   ...pick(k),
   shown: new Set(),
+  shownPos: new Set(),
   fresh: new Set(),
   called: new Set()
 });
 
+/** Generate an intersecting crossword and assign standard clue numbers and intersection metadata. */
 function crossword(list) {
   let best = null;
-  for (let tries = 0; tries < 300; tries++) {
+  for (let tries = 0; tries < 350; tries++) {
     const words = shuffle(list).slice(0, 6);
     const cells = {}, placed = [];
 
@@ -157,7 +190,7 @@ function crossword(list) {
       }
       xs.push(x, x + dx * (w.length - 1));
       ys.push(y, y + dy * (w.length - 1));
-      return Math.max(...xs) - Math.min(...xs) < 14 && Math.max(...ys) - Math.min(...ys) < 10;
+      return Math.max(...xs) - Math.min(...xs) < 13 && Math.max(...ys) - Math.min(...ys) < 9;
     };
 
     const put = (w, x, y, h) => {
@@ -166,7 +199,7 @@ function crossword(list) {
         cells[k] = c;
         return k;
       });
-      placed.push({ w, h, keys, done: false });
+      placed.push({ w, x, y, h, keys, done: false, solvedBy: null });
     };
 
     put(words[0], 0, 0, true);
@@ -186,64 +219,69 @@ function crossword(list) {
     }
 
     if (!best || placed.length > best.words.length) best = { cells, words: placed };
-    if (placed.length >= 5 || (tries > 250 && placed.length >= 3)) return { cells, words: placed };
+    if (placed.length >= 5 || (tries > 250 && placed.length >= 3)) break;
   }
-  return best;
+
+  // Sort placed words top-to-bottom, left-to-right, and assign shared starting clue numbers
+  const { cells, words } = best;
+  words.sort((a, b) => (a.y - b.y) || (a.x - b.x) || (a.h === b.h ? 0 : a.h ? -1 : 1));
+  const cellNums = {}, cellCount = {};
+  let nextNum = 1;
+  words.forEach(w => {
+    const startKey = `${w.x},${w.y}`;
+    if (!cellNums[startKey]) cellNums[startKey] = nextNum++;
+    w.num = cellNums[startKey];
+    w.keys.forEach(k => cellCount[k] = (cellCount[k] || 0) + 1);
+  });
+  return { cells, words, cellNums, cellCount, solvedCells: new Set() };
 }
 
 /* ---------- 5. Show progression & phase starters ---------- */
 function go(next) {
   G.first = G.first || 0;
+  G.block = G.block || 1;
+  G.m = G.m || 1;
   G.next = next;
   save("gp_game", G);
+
   const handlers = {
     toss: startToss,
     round: startRound,
     cross: startCross,
-    speed: startSpeed,
+    choice: startChoice,
     final: startFinal,
     end: ending
   };
   (handlers[next] || startToss)();
 }
 
-function after() {
-  if (!G.crossDone && G.r >= (G.n ? Math.ceil(G.n / 2) : 2)) return "cross";
-  return G.n && G.r >= G.n ? "speed" : "round";
+/** Decide the next stage after finishing classic manche (G.block, G.m). */
+function nextAfterRound() {
+  const n = G.p.length;
+  if (G.m < n) return { next: "round", block: G.block, m: G.m + 1, label: `Manche ${G.m + 1} di ${n}` };
+  if (G.block === 1) return { next: "toss", block: 2, m: 1, label: "Al Round 2!" };
+  return { next: "cross", block: 2, m: n, label: "Al cruciverba!" };
 }
 
-function advance(next) {
-  if (next === "round") G.r++;
-  go(next);
-}
-
-function endBoard(msg, label, next, opts = {}) {
+/** Persist the exact next state snapshot without mutating live G until the host clicks Next. */
+function endBoard(msg, label, nextState) {
   R.over = true;
   R.all = true;
   R.solving = null;
+  R.revealing = null;
   R.msg = msg;
   R.nextLabel = label;
 
-  G.next = next;
-  const keep = G.r;
-  if (next === "round" && !opts.keepRound) G.r++;
-  save("gp_game", G);
-  G.r = keep;
+  const snap = { ...G, ...nextState };
+  save("gp_game", snap);
 
   R.next = () => {
-    if (next === "end") ending();
-    else if (opts.keepRound) go(next);
-    else advance(next);
+    Object.assign(G, nextState);
+    if (nextState.next === "end") ending();
+    else go(nextState.next);
   };
   render();
 }
-
-const LABEL = {
-  round: "Prossima manche",
-  cross: "Al cruciverba",
-  speed: "All'ultimo giro",
-  final: "Al gran finale"
-};
 
 function startToss() {
   G.p.forEach(p => p.pot = 0);
@@ -251,25 +289,31 @@ function startToss() {
     ...puzzle("mondo"),
     mode: "toss",
     turn: -1,
+    conductor: -1,
     locked: new Set(),
     solving: null,
     ticks: 0,
-    msg: "Il giro del mondo: prenotati! In palio 500 € e il primo turno."
+    msg: `Round ${G.block} · Il giro del mondo! Prenotati: in palio 500 € e il primo turno.`
   };
   render();
 }
 
 function startRound() {
   G.p.forEach(p => p.pot = 0);
-  const turn = (G.first + G.r - 1) % G.p.length;
+  const conductor = conductorFor(G.block, G.m);
+  const turn = firstContestant(conductor, G.first + G.m - 1);
+  const condNote = conductor >= 0 ? ` Conduce ${G.p[conductor].n}.` : "";
   R = {
     ...puzzle(),
     mode: "round",
     turn,
+    conductor,
+    pcKeys: false,
     step: "choose",
     solving: null,
+    revealing: null,
     express: false,
-    msg: `Tocca a ${G.p[turn].n}: gira la ruota!`
+    msg: `Tocca a ${G.p[turn].n}: gira la ruota!${condNote}`
   };
   render();
 }
@@ -284,26 +328,34 @@ function startCross() {
     cat: "Cruciverba: " + cat,
     text: "",
     shown: new Set(),
+    shownPos: new Set(),
     fresh: new Set(),
     called: new Set(),
     turn: -1,
+    conductor: -1,
     locked: new Set(),
     solving: null,
     ticks: 0,
-    msg: "Prenotati e scrivi una parola: ognuna vale 500 €."
+    msg: "Prenotati e scrivi una parola: ognuna vale 500 €!"
   };
   render();
 }
 
-function startSpeed() {
+function startChoice() {
   G.p.forEach(p => p.pot = 0);
+  G.next = "choice";
+  save("gp_game", G);
+  const max = Math.max(...G.p.map(p => p.tot));
+  const top = G.p.map((p, i) => i).filter(i => G.p[i].tot === max);
   R = {
-    ...puzzle(),
-    mode: "speed",
-    turn: (G.first + G.r) % G.p.length,
-    step: "host",
-    solving: null,
-    msg: "Ultimo giro! La ruota la gira il conduttore."
+    mode: "choice",
+    cat: "Fine manche",
+    text: "",
+    turn: -1,
+    conductor: -1,
+    top,
+    max,
+    msg: "Scegliete come concludere lo show!"
   };
   render();
 }
@@ -312,21 +364,58 @@ function startFinal() {
   G.p.forEach(p => p.pot = 0);
   const max = Math.max(...G.p.map(p => p.tot));
   const top = G.p.map((p, i) => i).filter(i => G.p[i].tot === max);
-  const i = rnd(top);
+  const finalist = rnd(top);
+
+  // Guaranteed exciting spread: 1 low/mid, 1 high, 1 huge — shuffled across the 3 envelopes
+  const envelopes = shuffle([
+    rnd([10000, 15000, 20000, 30000]),
+    rnd([50000, 75000]),
+    rnd([100000, 200000])
+  ]);
+
   R = {
-    ...puzzle(),
     mode: "final",
-    phase: "env",
-    turn: i,
-    sel: [],
-    env: shuffle([5000, 10000, 15000, 20000, 30000, 50000, 100000, 200000]),
-    msg: `${G.p[i].n} è in finale${top.length > 1 ? " (spareggio a sorte)" : ""}! Scegli una busta.`
+    turn: finalist,
+    conductor: -1,
+    tieBreak: top.length > 1,
+    envelopes,
+    results: ["pending", "pending", "pending"],
+    gameIdx: 0,
+    pickedEnv: -1,
+    finalUsed: new Set()
   };
+  loadFinalGame(0);
+}
+
+function loadFinalGame(idx) {
+  R.gameIdx = idx;
+  const p = pick();
+  // Avoid repeating a puzzle within the 3 finale games if possible
+  if (R.finalUsed.has(p.text)) {
+    const retry = pick();
+    if (!R.finalUsed.has(retry.text)) Object.assign(p, retry);
+  }
+  R.finalUsed.add(p.text);
+
+  R.cat = p.cat;
+  R.text = p.text;
+  R.shown = new Set();
+  R.shownPos = new Set();
+  R.fresh = new Set();
+  R.called = new Set();
+  R.sel = [];
+  R.all = false;
+  R.over = false;
+  R.phase = "pick";
+  R.time = G.fin;
+
+  FREE.forEach(l => reveal(l));
+  R.msg = `Gioco ${idx + 1} di 3 · ${G.p[R.turn].n}${idx === 0 && R.tieBreak ? " (spareggio a sorte)" : ""}: R S T L N E regalate! Scegli 3 consonanti e 1 vocale.`;
   snd.win();
   render();
 }
 
-/* ---------- 6. Letter guessing, turns, Jolly & Mystery wedge ---------- */
+/* ---------- 6. Letter guessing, big reveal animation, turns & wedges ---------- */
 const letters = () => [...R.text].map(base).filter(c => c >= "A" && c <= "Z");
 const left = v => letters().some(c => VOW.includes(c) === v && !R.shown.has(c));
 
@@ -339,8 +428,8 @@ function reveal(l) {
 }
 
 function nextTurn(why) {
-  R.turn = (R.turn + 1) % G.p.length;
-  R.step = R.mode === "speed" ? "letter" : "choose";
+  R.turn = nextContestant(R.turn, R.conductor);
+  R.step = "choose";
   R.express = false;
   R.solving = null;
   R.msg = `${why} Tocca a ${G.p[R.turn].n}.`;
@@ -365,7 +454,7 @@ function fail(why) {
 }
 
 function canLetter(l) {
-  if (!R || R.over || R.busy || R.solving != null) return false;
+  if (!R || R.over || R.busy || R.revealing || R.solving != null) return false;
   const v = VOW.includes(l);
 
   if (R.mode === "final") {
@@ -373,9 +462,8 @@ function canLetter(l) {
     return R.sel.includes(l) || R.sel.filter(x => VOW.includes(x) === v).length < (v ? 1 : 3);
   }
 
-  if (!G.hard && (R.mode === "round" || R.mode === "speed") && R.called.has(l)) return false;
-  if (R.mode === "speed") return R.step === "letter" && (v ? !left(false) : true);
   if (R.mode !== "round") return false;
+  if (!G.hard && R.called.has(l)) return false;
 
   const p = G.p[R.turn];
   return v
@@ -383,7 +471,12 @@ function canLetter(l) {
     : R.step === "letter";
 }
 
-function guess(l) {
+/**
+ * Call a letter.
+ * In classic rounds, plays the giant screen splash and writes matching tiles sequentially onto the board.
+ * When `fromPhone` is false and phone multiplayer is active with a conductor, TV input is blocked unless unlocked.
+ */
+function guess(l, fromPhone = false) {
   if (!canLetter(l)) return;
 
   if (R.mode === "final") {
@@ -394,55 +487,102 @@ function guess(l) {
     return;
   }
 
+  // Enforce strict conductor-only keyboard rule during phone multiplayer
+  if (R.mode === "round" && R.conductor >= 0 && net && !R.pcKeys && !fromPhone) return;
+
   const p = G.p[R.turn];
   const v = VOW.includes(l);
   const again = R.called.has(l);
   R.called.add(l);
-
-  if (R.mode === "speed") {
-    const n = reveal(l);
-    if (!n) { fail(again ? `La ${l} era già uscita!` : `Nessuna ${l}.`); return; }
-    if (!v) p.pot += R.value * n;
-    R.step = "window";
-    R.left = 10;
-    R.msg = `${n} ${l}! ${p.n}, hai 10 secondi per risolvere.`;
-    render();
-    return;
-  }
-
   if (v) p.pot -= VOWEL();
-  const n = reveal(l);
-  if (!n) {
-    const why = again ? `La ${l} era già uscita!` : `Nessuna ${l}.`;
-    if (R.express) { p.pot = 0; why2(why); }
-    else fail(why);
-    return;
-  }
 
-  let extra = "";
-  if (!v) {
-    const t = R.value;
-    if (R.express) p.pot += 1000 * n;
-    else if (t === "EXPRESS") { p.pot += 1000 * n; R.express = true; }
-    else if (t === "JOLLY") { p.jolly++; extra = " Jolly conquistato!"; }
-    else if (t === "PREMIO") { p.pot += 1000; extra = " Premio: buono spesa da 1.000 €!"; }
-    else if (t === "MISTERO") {
-      p.pot += 500 * n;
-      R.step = "mystery";
-      R.msg = `${n} ${l}! Tieni i soldi o apri la busta mistero?`;
-      render();
-      return;
-    } else {
-      p.pot += t * n;
-    }
-  }
+  const cells = boardCells(R.text);
+  const hits = [];
+  cells.forEach((ch, pos) => {
+    const b = base(ch);
+    if (b >= "A" && b <= "Z" && b === l) hits.push(pos);
+  });
 
-  R.step = R.express ? "letter" : "choose";
-  R.msg = R.express
-    ? "EXPRESS! Chiama consonanti a 1.000 €: al primo errore è bancarotta."
-    : `${n} ${l} sul tabellone!${extra}`;
-  R.key = null;
+  const n = R.shown.has(l) ? 0 : hits.length;
+  const me = R;
+  const byName = R.conductor >= 0 ? G.p[R.conductor].n : p.n;
+  const rm = reducedMotion();
+
+  R.revealing = { letter: l, phase: "show", count: n, again, by: byName, active: p.n };
   render();
+
+  setTimeout(() => {
+    if (R !== me || !R.revealing) return;
+
+    if (!n) {
+      R.revealing.phase = "miss";
+      snd.bad();
+      render();
+      setTimeout(() => {
+        if (R !== me) return;
+        R.revealing = null;
+        const why = again ? `La ${l} era già uscita!` : `Nessuna ${l}.`;
+        if (R.express) { p.pot = 0; why2(why); }
+        else fail(why);
+      }, rm ? 300 : 850);
+      return;
+    }
+
+    R.revealing.phase = "hit";
+    snd.hit();
+    render();
+
+    setTimeout(() => {
+      if (R !== me) return;
+      R.revealing = null;
+      render(); // Close splash overlay before writing tiles one by one
+
+      const stepMs = rm ? 40 : Math.min(340, Math.max(170, Math.round(1350 / hits.length)));
+      hits.forEach((pos, idx) => {
+        setTimeout(() => {
+          if (R !== me) return;
+          R.shownPos.add(pos);
+          const tile = app.querySelector(`.tile[data-pos="${pos}"]`);
+          if (tile) {
+            tile.textContent = cells[pos];
+            tile.classList.remove("new");
+            void tile.offsetWidth;
+            tile.classList.add("new");
+          }
+          snd.ding(Math.min(idx, 6));
+        }, idx * stepMs);
+      });
+
+      setTimeout(() => {
+        if (R !== me) return;
+        R.shown.add(l);
+        let extra = "";
+        if (!v) {
+          const t = R.value;
+          if (R.express) p.pot += 1000 * n;
+          else if (t === "EXPRESS") { p.pot += 1000 * n; R.express = true; }
+          else if (t === "JOLLY") { p.jolly++; extra = " Jolly conquistato!"; }
+          else if (t === "PREMIO") { p.pot += 1000; extra = " Premio: buono spesa da 1.000 €!"; }
+          else if (t === "MISTERO") {
+            p.pot += 500 * n;
+            R.step = "mystery";
+            R.msg = `${n} ${l}! Tieni i soldi o apri la busta mistero?`;
+            R.key = null;
+            render();
+            return;
+          } else {
+            p.pot += t * n;
+          }
+        }
+        R.step = R.express ? "letter" : "choose";
+        R.msg = R.express
+          ? "EXPRESS! Chiama consonanti a 1.000 €: al primo errore è bancarotta."
+          : `${n} ${l} sul tabellone!${extra}`;
+        R.key = null;
+        render();
+      }, hits.length * stepMs + (rm ? 80 : 280));
+    }, rm ? 250 : 620);
+  }, rm ? 200 : 540);
 }
 
 function why2(why) {
@@ -451,7 +591,7 @@ function why2(why) {
 }
 
 function mystery(open) {
-  if (!R || R.step !== "mystery") return;
+  if (!R || R.step !== "mystery" || R.revealing) return;
   const p = G.p[R.turn];
   R.step = "choose";
   if (!open) { R.msg = "Soldi al sicuro. Continua!"; render(); return; }
@@ -467,10 +607,10 @@ function mystery(open) {
   }
 }
 
-/* ---------- 7. Solving, buzzers, toss-up, crossword & grand finale ---------- */
+/* ---------- 7. Solving, buzzers, toss-up, crossword & 3-game finale ---------- */
 function canSolve() {
-  return !!R && !R.over && !R.busy && R.solving == null &&
-    ((R.mode === "round" && R.step !== "mystery") || (R.mode === "speed" && R.step === "window"));
+  return !!R && !R.over && !R.busy && !R.revealing && R.solving == null &&
+    R.mode === "round" && R.step !== "mystery";
 }
 
 function startSolve() {
@@ -490,12 +630,12 @@ function buzz(i) {
 }
 
 function submit(text) {
-  if (!R || R.over) return;
+  if (!R || R.over || R.revealing) return;
   const t = clean(text);
 
   if (R.mode === "final") {
     if (R.phase !== "guess") return;
-    if (t === clean(R.text)) finalEnd(true);
+    if (t === clean(R.text)) finishFinalGame(true);
     else {
       snd.bad();
       R.msg = "Non è questa, riprova!";
@@ -522,7 +662,8 @@ function submit(text) {
       return;
     }
     w.done = true;
-    w.keys.forEach(k => R.shown.add(k));
+    w.solvedBy = { n: p.n, c: PC[i] };
+    w.keys.forEach(k => { R.shown.add(k); R.solvedCells.add(k); R.fresh.add(k); });
     p.tot += 500;
     snd.win();
     R.msg = `${w.w}! ${p.n} +500 €`;
@@ -560,44 +701,34 @@ function submit(text) {
   const win = Math.max(p.pot, 1000);
   p.pot = win;
   p.tot += win;
-  G.hist.push({ r: R.mode === "speed" ? "Ultimo" : G.r, n: p.n, v: win, t: R.text });
+  p.wins = (p.wins || 0) + 1;
+  G.hist.push({ r: `R${G.block}·M${G.m}`, n: p.n, v: win, t: R.text });
   snd.win();
-  confetti();
-  const next = R.mode === "speed" ? "final" : after();
-  endBoard(`ESATTO! ${p.n} incassa ${fmt(win)}`, LABEL[next], next);
+  confetti(65);
+  const nxt = nextAfterRound();
+  endBoard(`ESATTO! ${p.n} incassa ${fmt(win)}`, nxt.label, nxt);
 }
 
 function tossEnd(i) {
   const start = i != null ? i : rnd(G.p.map((_, idx) => idx));
   G.first = start;
-  G.r = 1;
-  if (i != null) { G.p[i].tot += 500; snd.win(); }
+  G.m = 1;
+  if (i != null) { G.p[i].tot += 500; snd.win(); confetti(40); }
   R.turn = start;
   endBoard(
-    i != null ? `Bravo ${G.p[i].n}! +500 €. Inizi tu.` : `Nessuno l'ha presa. Inizia ${G.p[start].n}.`,
-    "Alla ruota!",
-    "round",
-    { keepRound: true }
+    i != null ? `Bravo ${G.p[i].n}! +500 €. Primi alla ruota!` : `Nessuno l'ha presa. Si parte al Round ${G.block}!`,
+    `Inizia Round ${G.block}`,
+    { next: "round", block: G.block, m: 1 }
   );
 }
 
 function endCross() {
   R.words.forEach(w => w.keys.forEach(k => R.shown.add(k)));
-  const next = G.n && G.r >= G.n ? "speed" : "round";
-  endBoard("Cruciverba completato!", LABEL[next], next);
-}
-
-function envelope(k) {
-  if (!R || R.phase !== "env") return;
-  R.prize = R.env[k];
-  R.phase = "pick";
-  FREE.forEach(reveal);
-  R.msg = "R S T L N E sono in regalo. Scegli 3 consonanti e 1 vocale.";
-  render();
+  endBoard("Cruciverba completato!", "Avanti", { next: "choice", block: G.block, m: G.m });
 }
 
 function finalReveal() {
-  if (!R || R.phase !== "pick" || R.sel.length !== 4) return;
+  if (!R || R.mode !== "final" || R.phase !== "pick" || R.sel.length !== 4) return;
   R.phase = "guess";
   R.sel.forEach(reveal);
   R.time = G.fin;
@@ -605,36 +736,77 @@ function finalReveal() {
   render();
 }
 
-function finalEnd(won) {
-  if (won) { G.p[R.turn].tot += R.prize; confetti(); snd.win(); }
-  else snd.bad();
-  endBoard(
-    won ? `CE L'HAI FATTA! La busta vale ${fmt(R.prize)}` : `Tempo scaduto! La busta valeva ${fmt(R.prize)}`,
-    "Classifica finale",
-    "end"
-  );
+function finishFinalGame(won) {
+  R.results[R.gameIdx] = won ? "won" : "lost";
+  R.all = true;
+  if (won) {
+    snd.win();
+    confetti(55);
+    G.hist.push({ r: `Fin ${R.gameIdx + 1}/3`, n: G.p[R.turn].n, v: 0, t: R.text + " (Busta vinta)" });
+  } else {
+    snd.bad();
+  }
+  R.phase = "between";
+  R.msg = won
+    ? `PRESO! Hai acceso di verde la Busta ${R.gameIdx + 1}!`
+    : `Tempo scaduto! La Busta ${R.gameIdx + 1} diventa rossa.`;
+  render();
+}
+
+function nextFinalStep() {
+  if (!R || R.mode !== "final") return;
+  if (R.phase === "between") {
+    if (R.gameIdx < 2) {
+      loadFinalGame(R.gameIdx + 1);
+      return;
+    }
+    const wonCount = R.results.filter(s => s === "won").length;
+    if (wonCount > 0) {
+      R.phase = "chooseEnv";
+      R.msg = `${G.p[R.turn].n}, hai vinto ${wonCount} bust${wonCount === 1 ? "a" : "e"} verde! Scegline una da aprire.`;
+    } else {
+      R.phase = "envReveal";
+      R.pickedEnv = -1;
+      R.msg = "Nessuna busta vinta. Ecco cosa nascondevano!";
+    }
+    render();
+  } else if (R.phase === "envReveal") {
+    ending();
+  }
+}
+
+function pickFinalEnvelope(k) {
+  if (!R || R.mode !== "final" || R.phase !== "chooseEnv") return;
+  if (R.results[k] !== "won") return; // Only green won envelopes can be picked
+  R.pickedEnv = k;
+  const prize = R.envelopes[k];
+  G.p[R.turn].tot += prize;
+  G.hist.push({ r: `Busta ${k + 1}`, n: G.p[R.turn].n, v: prize, t: "Premio Gran Finale" });
+  R.phase = "envReveal";
+  R.msg = `INCREDIBILE! Hai scelto la Busta ${k + 1}: +${fmt(prize)}!`;
+  snd.win();
+  confetti(110);
+  render();
 }
 
 /* ---------- 8. Unified 1-second clock ---------- */
 function clockOf() {
-  if (!R || R.over || R.busy) return null;
+  if (!R || R.over || R.busy || R.revealing || R.mode === "choice") return null;
   if (R.mode === "final") return R.phase === "guess" ? "time" : null;
   if (R.mode === "toss" || R.mode === "cross") return R.solving != null ? "ans" : null;
-  if (R.mode === "speed") return R.step === "window" ? "left" : null;
   return G.secs ? "left" : null;
 }
 
 setInterval(() => {
-  if (paused || !G || !R || R.over) return;
+  if (paused || !G || !R || R.over || R.revealing) return;
   const k = clockOf();
 
   if (k) {
     R[k]--;
     show(R[k]);
     if (R[k] <= 0) {
-      if (k === "time") finalEnd(false);
+      if (k === "time") finishFinalGame(false);
       else if (k === "ans") submit("");
-      else if (R.mode === "speed") nextTurn("Tempo scaduto.");
       else fail("Tempo scaduto!");
     }
     return;
@@ -673,48 +845,127 @@ function boardHTML() {
   if (R.mode === "cross") {
     const ks = Object.keys(R.cells).map(k => k.split(",").map(Number));
     const x0 = Math.min(...ks.map(k => k[0])), y0 = Math.min(...ks.map(k => k[1]));
-    const w = Math.max(...ks.map(k => k[0])) - x0 + 1, h = Math.max(...ks.map(k => k[1])) - y0 + 1;
-    let out = "";
+    const w = Math.max(...ks.map(k => k[0])) - x0 + 1;
+    const h = Math.max(...ks.map(k => k[1])) - y0 + 1;
+    const cs = `min(calc(var(--u) * 4.5), calc(var(--u) * 44 / ${w}), calc(var(--u) * 31 / ${h}))`;
+
+    let grid = "";
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
-        const k = [x + x0, y + y0] + "";
-        out += R.cells[k]
-          ? `<div class="tile on${R.fresh.has(k) ? " new" : ""}">${R.shown.has(k) ? R.cells[k] : ""}</div>`
-          : "<div></div>";
+        const k = `${x + x0},${y + y0}`;
+        if (!R.cells[k]) {
+          grid += '<div class="void"></div>';
+        } else {
+          const solved = R.solvedCells.has(k);
+          const inter = (R.cellCount[k] || 0) > 1;
+          const num = R.cellNums[k];
+          const ch = (R.shown.has(k) || R.all) ? E(R.cells[k]) : "";
+          grid += `<div class="tile on${inter ? " x" : ""}${solved ? " solved" : ""}${R.fresh.has(k) ? " new" : ""}">${num ? `<span class="cell-num">${num}</span>` : ""}${ch}</div>`;
+        }
       }
     }
-    return `<div class="board cross" style="grid-template-columns:repeat(${w},calc(var(--u)*2.6))">${out}</div>`;
+
+    const clueHTML = (title, items) => items.length ? `<div class="clue-group"><h3>${title}</h3><div class="clue-list">` +
+      items.map(item => {
+        const pat = [...item.w].map((ch, idx) => (item.done || R.all || R.shown.has(item.keys[idx])) ? ch : "•").join(" ");
+        const meta = item.done && item.solvedBy
+          ? `<span class="meta" style="color:${item.solvedBy.c}">✓ ${E(item.solvedBy.n)}</span>`
+          : `<span class="meta">${item.w.length} lett.</span>`;
+        return `<div class="clue-chip${item.done ? " done" : ""}"><span class="badge">${item.num}</span><span class="pat">${pat}</span>${meta}</div>`;
+      }).join("") + `</div></div>` : "";
+
+    const horiz = R.words.filter(word => word.h);
+    const vert = R.words.filter(word => !word.h);
+
+    return `<div class="cross-wrap">
+      <div class="cross-stage">
+        <div class="board cross" style="--cw:${w};--cs:${cs}">${grid}</div>
+      </div>
+      <div class="cross-clues">
+        ${clueHTML("→ Orizzontali", horiz)}
+        ${clueHTML("↓ Verticali", vert)}
+      </div>
+    </div>`;
   }
 
-  const L = layout(R.text.toUpperCase());
-  const c = Array(COLS * ROWS).fill("");
-  const top = Math.floor((ROWS - L.length) / 2);
-  L.forEach((l, r) => {
-    const s = Math.floor((COLS - l.length) / 2);
-    [...l].forEach((ch, i) => c[(top + r) * COLS + s + i] = ch);
-  });
-
-  return '<div class="board" aria-label="Tabellone">' + c.map(ch => {
+  const cells = boardCells(R.text);
+  return '<div class="board" aria-label="Tabellone">' + cells.map((ch, pos) => {
     if (!ch || ch === " ") return '<div class="tile"></div>';
     const b = base(ch), isL = b >= "A" && b <= "Z";
-    return `<div class="tile on${isL && R.fresh.has(b) ? " new" : ""}">${!isL || R.shown.has(b) || R.all ? E(ch) : ""}</div>`;
+    const visible = !isL || R.all || R.shown.has(b) || (R.shownPos && R.shownPos.has(pos));
+    return `<div class="tile on${isL && R.fresh.has(b) ? " new" : ""}" data-pos="${pos}">${visible ? E(ch) : ""}</div>`;
   }).join("") + "</div>";
 }
 
 function keysHTML() {
-  const showUsed = !G.hard && (R.mode === "round" || R.mode === "speed");
+  const showUsed = !G.hard && R.mode === "round";
+  const hasNetCond = R.mode === "round" && R.conductor >= 0 && !!net;
+  const tvLocked = hasNetCond && !R.pcKeys;
+
   const buttons = [...ALPHA].map(l => {
     const cls = [];
     if (VOW.includes(l)) cls.push("v");
     if (R.mode === "final" && R.sel.includes(l)) cls.push("sel");
     if (showUsed && R.called.has(l)) cls.push("used");
-    return `<button data-l="${l}" class="${cls.join(" ")}" ${canLetter(l) ? "" : "disabled"}>${l}</button>`;
+    const dis = tvLocked || !canLetter(l);
+    return `<button data-l="${l}" class="${cls.join(" ")}" ${dis ? "disabled" : ""}>${l}</button>`;
   }).join("");
+
+  let note = "";
+  if (hasNetCond) {
+    note = `<div class="keys-note">
+      <span>${tvLocked ? `Tastiera riservata al telefono di <b style="color:var(--gold)">${E(G.p[R.conductor].n)}</b>` : "Override tastiera PC attivo"}</span>
+      <button type="button" class="ghost" id="toggle-pc">${tvLocked ? "Sblocca tastiera PC" : "Blocca tastiera PC"}</button>
+    </div>`;
+  }
 
   const usedLine = showUsed && R.called.size
     ? `<div class="usedline">Lettere già dette: <b>${[...R.called].sort().join("  ")}</b></div>`
     : "";
-  return `<div class="keys">${buttons}</div>${usedLine}`;
+  return `<div class="keys-wrap">${note}<div class="keys${tvLocked ? " locked" : ""}">${buttons}</div>${usedLine}</div>`;
+}
+
+function splashHTML() {
+  if (!R.revealing) return "";
+  const { letter, phase, count, again, by } = R.revealing;
+  const resText = phase === "hit"
+    ? (count === 1 ? "Presente 1 volta!" : `Presente ${count} volte!`)
+    : phase === "miss"
+      ? (again ? `La ${letter} era già uscita!` : `Nessuna ${letter}!`)
+      : "";
+  return `<div class="letter-splash ${phase}" aria-live="assertive">
+    <div class="splash-who">${E(by)} ha premuto</div>
+    <div class="splash-tile">${E(letter)}</div>
+    <div class="splash-res">${E(resText)}</div>
+  </div>`;
+}
+
+function envelopesHTML(large = false) {
+  return '<div class="envelopes">' + R.envelopes.map((val, i) => {
+    const st = R.results[i];
+    const isActive = R.mode === "final" && ["pick", "guess", "between"].includes(R.phase) && R.gameIdx === i;
+    const isPickable = R.phase === "chooseEnv" && st === "won";
+    const isFlipped = R.phase === "envReveal";
+    const isPicked = R.pickedEnv === i;
+
+    const cls = ["env-card"];
+    if (large) cls.push("large");
+    if (st === "won") cls.push("won");
+    if (st === "lost") cls.push("lost");
+    if (isActive) cls.push("active");
+    if (isPicked) cls.push("picked");
+    if (isFlipped) cls.push("flipped");
+
+    const stateLabel = isFlipped
+      ? (isPicked ? "★ VINTA!" : st === "won" ? "Non scelta" : "Persa")
+      : st === "won" ? "✓ VERDE (vinta)" : st === "lost" ? "✗ ROSSA (persa)" : isActive ? "In gioco" : "In attesa";
+    const valHTML = isFlipped ? `<div class="env-val">${fmt(val)}</div>` : (large ? `<div class="env-val">?</div>` : "");
+
+    if (isPickable) {
+      return `<button class="${cls.join(" ")}" data-env="${i}"><div class="env-num">Busta ${i + 1}</div>${valHTML}<div class="env-state">Tocca per aprire</div></button>`;
+    }
+    return `<div class="${cls.join(" ")}"><div class="env-num">Busta ${i + 1}</div>${valHTML}<div class="env-state">${stateLabel}</div></div>`;
+  }).join("") + "</div>";
 }
 
 const clockHTML = t => `<div class="clockrow"><span>Tempo: <b id="clock">${t}</b></span><button type="button" data-more>+15 secondi</button></div>`;
@@ -722,9 +973,8 @@ const answerHTML = extra => `<form class="row" id="af"><input id="ans" size="28"
 const btn = (id, label, on = true, isGo) => `<button id="${id}" ${isGo ? 'class="go"' : ""} ${on ? "" : "disabled"}>${label}</button>`;
 
 function controls() {
-  if (R.over) {
-    return `<div class="row">${btn("next", R.nextLabel, true, true)}${!G.n && R.mode === "round" ? btn("finish", "Chiudi: ultimo giro") : ""}</div>`;
-  }
+  if (R.over) return `<div class="row">${btn("next", R.nextLabel, true, true)}</div>`;
+
   if (R.mode === "toss" || R.mode === "cross") {
     return R.solving != null
       ? answerHTML()
@@ -732,38 +982,33 @@ function controls() {
           `<button data-buzz="${i}" style="border-color:${PC[i]}" ${R.locked.has(i) ? "disabled" : ""}>${i + 1} · ${E(q.n)}</button>`
         ).join("") + "</div>";
   }
+
   if (R.mode === "final") {
-    if (R.phase === "env") {
-      return '<div class="row">' + R.env.map((_, k) => `<button class="go" data-env="${k}">Busta ${k + 1}</button>`).join("") + "</div>";
-    }
-    if (R.phase === "pick") {
-      return keysHTML() + btn("reveal", `Scopri le lettere (${R.sel.length}/4)`, R.sel.length === 4, true);
-    }
-    return answerHTML();
+    if (R.phase === "pick") return keysHTML() + btn("reveal", `Scopri le lettere (${R.sel.length}/4)`, R.sel.length === 4, true);
+    if (R.phase === "guess") return answerHTML();
+    if (R.phase === "between") return `<div class="row">${btn("next-final", R.gameIdx < 2 ? `Gioco ${R.gameIdx + 2} di 3` : "Vai alle buste!", true, true)}</div>`;
+    if (R.phase === "chooseEnv") return envelopesHTML(true);
+    return envelopesHTML(true) + `<div class="row">${btn("next-final", "Classifica finale", true, true)}</div>`;
   }
+
   if (R.solving != null) {
-    return answerHTML(R.mode === "round" ? '<button type="button" id="cancel">Annulla</button>' : "");
+    return answerHTML('<button type="button" id="cancel">Annulla</button>');
   }
-  if (R.mode === "speed") {
-    if (R.step === "host") return `<div class="row">${btn("spin", "Gira per tutti", !R.busy, true)}</div>`;
-    if (R.step === "window") return `<div class="row">${btn("solve", "Risolvi", true, true)}</div>`;
-    return keysHTML() + `<div>Ogni consonante vale ${fmt(R.value)}</div>`;
-  }
+
   if (R.step === "mystery") {
     return `<div class="row">${btn("keep", "Tieni i soldi", true, true)}${btn("open", "Apri la busta mistero")}</div>`;
   }
-  return `<div class="row">${btn("spin", "Gira la ruota", !R.busy && R.step === "choose" && left(false), true)}${btn("solve", "Risolvi", canSolve())}</div>` +
+
+  return `<div class="row">${btn("spin", "Gira la ruota", !R.busy && !R.revealing && R.step === "choose" && left(false), true)}${btn("solve", "Risolvi", canSolve())}</div>` +
     keysHTML() + `<div>Vocali (verdi): ${VOWEL()} € l'una</div>`;
 }
 
 function title() {
-  return {
-    toss: "Il giro del mondo",
-    round: `Manche ${G.r}${G.n ? " di " + G.n : ""}`,
-    cross: "Cruciverba",
-    speed: "Ultimo giro",
-    final: "Gran finale"
-  }[R.mode];
+  if (R.mode === "toss") return `Round ${G.block} · Giro del mondo`;
+  if (R.mode === "round") return `Round ${G.block} · Manche ${G.m}/${G.p.length}`;
+  if (R.mode === "cross") return "Cruciverba";
+  if (R.mode === "choice") return "Scelta finale";
+  return `Gran finale · ${R.phase === "chooseEnv" || R.phase === "envReveal" ? "Le buste" : `Gioco ${R.gameIdx + 1}/3`}`;
 }
 
 function header() {
@@ -771,7 +1016,6 @@ function header() {
     <h1 class="logo">GIRAPAROLA</h1>
     <div class="disp">${title()}</div>
     <div class="row">
-      ${!G.n && R.mode === "round" && !R.over ? btn("bfin", R.ending ? "Confermi?" : "Vai all'ultimo giro") : ""}
       ${btn("bopt", "Opzioni")}
       ${btn("bm", mute ? "Audio spento" : "Audio acceso")}
       ${btn("bf", "Schermo intero")}
@@ -781,48 +1025,108 @@ function header() {
 }
 
 function pods() {
-  return '<div class="players">' + G.p.map((p, i) =>
-    `<div class="pod${R.turn === i ? " turn" : ""}" style="border-bottom:6px solid ${PC[i]}">
+  return '<div class="players">' + G.p.map((p, i) => {
+    const isCond = R.mode === "round" && R.conductor === i;
+    const isTurn = R.turn === i;
+    const cls = ["pod"];
+    if (isCond) cls.push("conductor");
+    else if (isTurn) cls.push("turn");
+
+    const tag = isCond ? '<div class="role-tag">CONDUTTORE</div>' : (isTurn && R.mode === "final" ? '<div class="role-tag">FINALISTA</div>' : "");
+    return `<div class="${cls.join(" ")}" style="border-bottom:6px solid ${PC[i]}">
+      ${tag}
       <div class="n">${E(p.n)}${p.jolly ? " ★" : ""}</div>
       <div class="m">${fmt(p.pot)}</div>
       <small>Totale ${fmt(p.tot)}</small>
-    </div>`
-  ).join("") + "</div>";
+    </div>`;
+  }).join("") + "</div>";
+}
+
+function renderChoice() {
+  const namesTop = R.top.map(i => E(G.p[i].n)).join(", ");
+  const leadLine = R.top.length > 1
+    ? `Parità al primo posto tra <b>${namesTop}</b> (${fmt(R.max)}): spareggio a sorte se giocate il Gran Finale!`
+    : `Finalista: <b>${namesTop}</b> con <b>${fmt(R.max)}</b>!`;
+
+  app.innerHTML = `<div class="screen">
+    ${header()}
+    <div class="screen center" style="flex:1;min-height:auto">
+      <h2 class="logo" style="font-size:calc(var(--u)*3.6)">Fine manche!</h2>
+      <div class="msg" style="min-height:auto">${leadLine}</div>
+      <div class="choice-grid">
+        <button type="button" class="choice-card primary" id="go-final">
+          <div class="big-ico">✉️</div>
+          <h2>Gran Finale</h2>
+          <p>Il finalista affronta 3 giochi contro il tempo per accendere le buste verdi e portarsi a casa il premio!</p>
+        </button>
+        <button type="button" class="choice-card" id="go-lead">
+          <div class="big-ico">🏆</div>
+          <h2>Classifica Finale</h2>
+          <p>Salta il finale e passa subito al podio per scoprire chi vince la serata!</p>
+        </button>
+      </div>
+    </div>
+    ${pods()}
+  </div>`;
+
+  $("#go-final").onclick = () => go("final");
+  $("#go-lead").onclick = () => ending();
+  bindHeader();
+}
+
+function bindHeader() {
+  const on = (s, f) => { const e = $(s); if (e) e.onclick = f; };
+  on("#bopt", options);
+  on("#bm", () => { mute = !mute; render(); });
+  on("#bf", full);
+  on("#bx", () => { if (R.quit) setup(); else { R.quit = true; render(); } });
 }
 
 function render() {
   if (!G || !R) return;
-  const prev = $("#ans") ? $("#ans").value : "";
+  if (R.mode === "choice") { renderChoice(); return; }
 
+  const prev = $("#ans") ? $("#ans").value : "";
   const k = [R.turn, R.step, R.called && R.called.size, R.solving != null, R.busy, R.msg].join("|");
   if (R.mode === "round" && k !== R.key) { R.key = k; R.left = G.secs; }
 
+  const useWheel = R.mode === "round";
+  const condBadge = R.mode === "round" && R.conductor >= 0
+    ? `<div class="cond-badge">🎙️ Conduttore: <b>${E(G.p[R.conductor].n)}</b></div>`
+    : "";
+  const envStrip = R.mode === "final" && ["pick", "guess", "between"].includes(R.phase)
+    ? envelopesHTML(false)
+    : "";
+  const mainBoard = (R.mode === "final" && ["chooseEnv", "envReveal"].includes(R.phase))
+    ? ""
+    : boardHTML();
+
   app.innerHTML = `<div class="screen">
     ${header()}
-    <main>
-      <div class="wheelbox">
-        <canvas id="wheel" aria-label="Ruota"></canvas>
-        <div class="pointer"></div>
-      </div>
+    <main class="${useWheel ? "" : "nowheel"}">
+      ${useWheel ? `<div class="wheelbox"><canvas id="wheel" aria-label="Ruota"></canvas><div class="pointer"></div></div>` : ""}
       <div class="right">
-        <div class="cat">${E(R.cat)}</div>
-        ${boardHTML()}
+        ${envStrip}
+        <div class="cat-row"><div class="cat">${E(R.cat)}</div>${condBadge}</div>
+        ${mainBoard}
         <div class="msg" role="status">${E(R.msg)}</div>
         ${clockOf() ? clockHTML(R[clockOf()]) : ""}
         ${controls()}
       </div>
     </main>
     ${pods()}
+    ${splashHTML()}
   </div>`;
 
   R.fresh = new Set();
-  sizeWheel();
+  if (useWheel) sizeWheel();
+  bindHeader();
 
   const on = (s, f) => { const e = $(s); if (e) e.onclick = f; };
   const all = (s, f) => app.querySelectorAll(s).forEach(e => e.onclick = () => f(e));
 
   on("#next", () => R.next());
-  on("#finish", () => go("speed"));
+  on("#next-final", nextFinalStep);
   on("#spin", spin);
   on("#wheel", spin);
   on("#solve", startSolve);
@@ -830,15 +1134,11 @@ function render() {
   on("#reveal", finalReveal);
   on("#keep", () => mystery(false));
   on("#open", () => mystery(true));
-  on("#bopt", options);
-  on("#bm", () => { mute = !mute; render(); });
-  on("#bf", full);
-  on("#bx", () => { if (R.quit) setup(); else { R.quit = true; render(); } });
-  on("#bfin", () => { if (R.ending) go("speed"); else { R.ending = true; render(); } });
+  on("#toggle-pc", () => { R.pcKeys = !R.pcKeys; render(); });
 
-  all("[data-l]", e => guess(e.dataset.l));
+  all("[data-l]", e => guess(e.dataset.l, false));
   all("[data-buzz]", e => buzz(+e.dataset.buzz));
-  all("[data-env]", e => envelope(+e.dataset.env));
+  all("[data-env]", e => pickFinalEnvelope(+e.dataset.env));
   all("[data-more]", more);
 
   if ($("#af")) {
@@ -856,8 +1156,16 @@ function full() {
   } catch (e) {}
 }
 
-/* ---------- 10. Setup lobby, intro, options modal & ending screen ---------- */
+/* ---------- 10. Setup lobby, intro, options modal & Kahoot leaderboard ---------- */
+function planText() {
+  const n = names.length;
+  if (!n) return "Aggiungi i giocatori (1–6) per vedere la scaletta della partita.";
+  if (n === 1) return "Modalità solo: 2 round (giro veloce + 1 manche) + Cruciverba + Gran Finale (3 giochi)";
+  return `Scaletta: 2 round da ${n} manche (giro veloce + 1 conduttore a turno) + Cruciverba + Gran Finale`;
+}
+
 function setup() {
+  leadToken++;
   G = null; R = null; paused = false;
   const old = load("gp_game");
 
@@ -872,12 +1180,7 @@ function setup() {
         <button>Aggiungi</button>
       </form>
       <div class="row" id="list"></div>
-      <label class="row">Manche classiche
-        <select id="nr">
-          <option>2</option><option>3</option><option selected>4</option>
-          <option>5</option><option value="0">Senza limite</option>
-        </select>
-      </label>
+      <div class="plan-note" id="plan">${planText()}</div>
       <label class="row">Difficoltà
         <select id="diff">
           <option value="1" selected>Difficile</option>
@@ -919,10 +1222,10 @@ function setup() {
     }).filter(x => clean(x[1]).length && layout(x[1].toUpperCase()));
 
     G = {
-      p: names.map(n => ({ n, tot: 0, pot: 0, jolly: 0 })),
-      n: +$("#nr").value,
+      p: names.map(n => ({ n, tot: 0, pot: 0, jolly: 0, wins: 0 })),
       ...preset(+$("#diff").value),
-      r: 1,
+      block: 1,
+      m: 1,
       first: 0,
       hist: [],
       custom
@@ -933,6 +1236,10 @@ function setup() {
   if (old) {
     $("#res").onclick = () => {
       G = old;
+      G.block = G.block || 1;
+      G.m = G.m || 1;
+      G.p.forEach(p => { p.wins = p.wins || 0; p.jolly = p.jolly || 0; });
+      if (G.next === "speed") G.next = "choice";
       names = G.p.map(p => p.n);
       go(G.next || "toss");
     };
@@ -961,6 +1268,8 @@ function list() {
       if (removed) kickPlayer(removed);
     };
   });
+  const plan = $("#plan");
+  if (plan) plan.textContent = planText();
 }
 
 function joinInfo() {
@@ -973,18 +1282,19 @@ function joinInfo() {
 
 function intro() {
   R = null;
+  const n = G.p.length;
   const letterRule = G.hard
-    ? "Le lettere già dette non vengono mostrate: ricordatele!"
-    : "Le lettere già chiamate restano segnate in rosso.";
+    ? "Lettere già dette nascoste: ricordatele!"
+    : "Lettere già chiamate segnate in rosso.";
 
   app.innerHTML = `<div class="screen center">
     <h1 class="logo title">GIRAPAROLA</h1>
     <div class="disp">Benvenuti ${G.p.map(p => E(p.n)).join(", ")}!</div>
     <ol class="steps">
-      <li><h2>1. Il giro del mondo</h2>Prenotati e indovina: 500 € e il primo turno.</li>
-      <li><h2>2. Le manche</h2>Gira e chiama consonanti. Vocali a ${VOWEL()} €. ${letterRule}</li>
-      <li><h2>3. Cruciverba e ultimo giro</h2>Parole incrociate al pulsante, poi l'ultimo giro a ritmo veloce.</li>
-      <li><h2>4. Gran finale</h2>Il primo in classifica sceglie una busta e risolve contro il tempo.</li>
+      <li><h2>1. Due Round</h2>Ogni round apre con il Giro del mondo al pulsante, poi ${n} manche classiche.</li>
+      <li><h2>2. Il Conduttore</h2>A turno 1 giocatore conduce e ha la tastiera esclusiva: la lettera esplode grande sullo schermo! ${letterRule}</li>
+      <li><h2>3. Cruciverba</h2>Sfida al pulsante su griglia numerata: 500 € per parola!</li>
+      <li><h2>4. Finale o Podio</h2>Scegliete se giocare i 3 giochi per le buste verdi o passare alla classifica stile Kahoot.</li>
     </ol>
     <button class="go" id="begin" style="font-size:1.5em">Si comincia!</button>
   </div>`;
@@ -1010,7 +1320,7 @@ function options() {
       ${sel("o-hard", "Difficoltà", [1, 0], G.hard, v => v ? "Difficile" : "Normale")}
       ${sel("o-secs", "Tempo per mossa", [0, 15, 30, 45, 60, 90, 120], G.secs, s)}
       ${sel("o-buzzs", "Risposta al pulsante", [10, 20, 30, 45, 60], G.buzzs, s)}
-      ${sel("o-fin", "Gran finale", [10, 15, 20, 30, 45, 60], G.fin, s)}
+      ${sel("o-fin", "Tempo per gioco finale", [10, 15, 20, 30, 45, 60], G.fin, s)}
       ${sel("o-vow", "Prezzo di una vocale", [200, 300, 500, 750, 1000], VOWEL(), v => v + " €")}
       <button class="go" id="o-ok">Torna al gioco</button>
     </div>`;
@@ -1024,7 +1334,7 @@ function options() {
           if (R) {
             if (k === "secs") R.key = null;
             if (k === "buzzs" && R.solving != null) R.ans = v;
-            if (k === "fin" && R.phase === "guess") R.time = v;
+            if (k === "fin" && R.mode === "final" && R.phase === "guess") R.time = v;
           }
         }
       };
@@ -1035,32 +1345,105 @@ function options() {
   document.body.append(d);
 }
 
+/** Animate integer score counting up on a Kahoot podium column. */
+function countUp(el, target, myToken, ms = 750) {
+  if (!el) return;
+  if (reducedMotion() || target <= 0) { el.textContent = fmt(target); return; }
+  const t0 = performance.now();
+  (function tick(now) {
+    if (leadToken !== myToken) return;
+    const k = Math.min(1, (now - t0) / ms);
+    const eased = 1 - Math.pow(1 - k, 3);
+    el.textContent = fmt(Math.round(target * eased));
+    if (k < 1) requestAnimationFrame(tick);
+  })(t0);
+}
+
 function ending() {
-  const rank = [...G.p].sort((a, b) => b.tot - a.tot);
+  const myToken = ++leadToken;
+  const origIdx = new Map(G.p.map((p, i) => [p, i]));
+  const rank = [...G.p].sort((a, b) => (b.tot - a.tot) || ((b.wins || 0) - (a.wins || 0)));
+  let curRank = 1;
+  rank.forEach((p, idx) => {
+    if (idx > 0 && p.tot < rank[idx - 1].tot) curRank = idx + 1;
+    p.rank = curRank;
+    p.color = PC[origIdx.get(p) % PC.length];
+  });
+
   const hist = G.hist;
-  R = null;
+  // Save final ranks so phones can display each player's placement on their screen
+  R = { mode: "end", over: true, rank };
   save("gp_game", null);
 
-  app.innerHTML = `<div class="screen center">
-    <h1 class="logo">${E(rank[0].n)} vince!</h1>
-    <div class="box">
-      <h2>Classifica</h2>
-      <div class="scroll"><table style="width:100%">
-        ${rank.map((p, i) => `<tr><th>${i + 1}°</th><td>${E(p.n)}</td><td>${fmt(p.tot)}</td></tr>`).join("")}
-      </table></div>
-      <h2>Le manche</h2>
-      <div class="scroll"><table style="width:100%">
-        ${hist.map(h => `<tr><td>${h.r}</td><td>${E(h.n)}</td><td>${E(h.t)}</td><td>${fmt(h.v)}</td></tr>`).join("")}
-      </table></div>
+  // Kahoot podium order: 2nd left, 1st center (tallest), 3rd right
+  const slotMap = [
+    { pos: 2, p: rank[1] },
+    { pos: 1, p: rank[0] },
+    { pos: 3, p: rank[2] }
+  ].filter(s => s.p);
+
+  const podiumHTML = slotMap.map(({ pos, p }) => {
+    const initial = E([...p.n][0] ? [...p.n][0].toUpperCase() : "?");
+    const winsLabel = `${p.wins || 0} manch${(p.wins || 0) === 1 ? "e" : "e"} vint${(p.wins || 0) === 1 ? "a" : "e"}`;
+    return `<div class="podium-col p${pos}" id="pod-${pos}" data-tot="${p.tot}">
+      ${pos === 1 ? '<div class="podium-crown" aria-hidden="true">👑</div>' : ""}
+      <div class="podium-avatar" style="background:${p.color}">${initial}</div>
+      <div class="podium-name">${E(p.n)}</div>
+      <div class="podium-score" id="score-${pos}">${fmt(0)}</div>
+      <div class="podium-wins">${winsLabel}</div>
+      <div class="podium-step"><span class="rank-num">${p.rank}°</span></div>
+    </div>`;
+  }).join("");
+
+  const runnersHTML = rank.slice(3).map(p =>
+    `<div class="runner-row" style="border-left-color:${p.color}">
+      <span class="r-rank">${p.rank}°</span>
+      <span class="r-name">${E(p.n)}</span>
+      <span class="r-wins">${p.wins || 0} vinte</span>
+      <span class="r-score">${fmt(p.tot)}</span>
+    </div>`
+  ).join("");
+
+  app.innerHTML = `<div class="kahoot-wrap">
+    <h1 class="kahoot-title">CLASSIFICA FINALE</h1>
+    <div class="podium">${podiumHTML}</div>
+    ${runnersHTML ? `<div class="runners" id="runners">${runnersHTML}</div>` : ""}
+    <button type="button" class="ghost" id="skip-pod">Salta animazione</button>
+    <div class="kahoot-actions" id="k-actions">
       <div class="row">${btn("again", "Rivincita", true, true)}${btn("new", "Nuovi giocatori")}</div>
+      <details>
+        <summary>Mostra dettaglio manche (${hist.length})</summary>
+        <div class="scroll"><table style="width:100%">
+          ${hist.length ? hist.map(h => `<tr><td>${E(h.r)}</td><td>${E(h.n)}</td><td>${E(h.t)}</td><td>${fmt(h.v)}</td></tr>`).join("") : '<tr><td colspan="4">Nessuna manche completata</td></tr>'}
+        </table></div>
+      </details>
     </div>
   </div>`;
 
+  const showAll = (withFanfare = false) => {
+    if (leadToken !== myToken) return;
+    [3, 2, 1].forEach(pos => {
+      const col = $(`#pod-${pos}`);
+      if (col && !col.classList.contains("show")) {
+        col.classList.add("show");
+        const sc = $(`#score-${pos}`);
+        if (sc) sc.textContent = fmt(+col.dataset.tot);
+      }
+    });
+    if ($("#runners")) $("#runners").classList.add("show");
+    if ($("#k-actions")) $("#k-actions").classList.add("show");
+    if ($("#skip-pod")) $("#skip-pod").hidden = true;
+    if (withFanfare) { snd.podium(1); confetti(120); }
+  };
+
+  $("#skip-pod").onclick = () => showAll(false);
   $("#again").onclick = () => {
+    leadToken++;
     G = {
       ...G,
-      p: G.p.map(p => ({ n: p.n, tot: 0, pot: 0, jolly: 0 })),
-      r: 1,
+      p: G.p.map(p => ({ n: p.n, tot: 0, pot: 0, jolly: 0, wins: 0 })),
+      block: 1,
+      m: 1,
       first: 0,
       next: "toss",
       hist: [],
@@ -1069,8 +1452,36 @@ function ending() {
     intro();
   };
   $("#new").onclick = setup;
-  snd.win();
-  confetti();
+
+  if (reducedMotion()) { showAll(true); return; }
+
+  const revealSlot = (pos, delay, soundRank) => {
+    setTimeout(() => {
+      if (leadToken !== myToken) return;
+      const col = $(`#pod-${pos}`);
+      if (!col || col.classList.contains("show")) return;
+      col.classList.add("show");
+      countUp($(`#score-${pos}`), +col.dataset.tot, myToken, pos === 1 ? 950 : 650);
+      snd.podium(soundRank);
+      if (pos === 1) confetti(130);
+      else confetti(pos === 2 ? 40 : 20);
+    }, delay);
+  };
+
+  let t = 400;
+  if ($("#pod-3")) { revealSlot(3, t, 3); t += 1150; }
+  if ($("#pod-2")) { revealSlot(2, t, 2); t += 1100; }
+  if ($("#pod-1")) {
+    [t, t + 260, t + 500].forEach(d => setTimeout(() => { if (leadToken === myToken && !$("#pod-1").classList.contains("show")) snd.drum(); }, d));
+    revealSlot(1, t + 750, 1);
+    t += 1650;
+  }
+  setTimeout(() => {
+    if (leadToken !== myToken) return;
+    if ($("#runners")) $("#runners").classList.add("show");
+    if ($("#k-actions")) $("#k-actions").classList.add("show");
+    if ($("#skip-pod")) $("#skip-pod").hidden = true;
+  }, t);
 }
 
 /* ---------- 11. Canvas wheel drawing, spin animation & confetti ---------- */
@@ -1147,8 +1558,8 @@ function drawWheel() {
 }
 
 function spin() {
-  if (!R || R.over || R.busy || R.solving != null ||
-      !(R.mode === "round" && R.step === "choose" && left(false) || R.mode === "speed" && R.step === "host")) return;
+  if (!R || R.over || R.busy || R.revealing || R.solving != null ||
+      !(R.mode === "round" && R.step === "choose" && left(false))) return;
 
   R.busy = true;
   R.quit = false;
@@ -1181,16 +1592,6 @@ function landed(v) {
   R.busy = false;
   const p = G.p[R.turn];
 
-  if (R.mode === "speed") {
-    const n = typeof v === "number" ? v : 500;
-    R.value = n + 1000;
-    R.step = "letter";
-    snd.ding(0);
-    R.msg = `${fmt(n)} + 1.000 €! Una consonante a testa. Inizia ${p.n}.`;
-    render();
-    return;
-  }
-
   if (v === "BANCAROTTA") {
     p.pot = 0;
     snd.crac();
@@ -1200,19 +1601,20 @@ function landed(v) {
   } else {
     R.step = "letter";
     R.value = v;
-    R.msg = {
-      JOLLY: "JOLLY! Indovina una consonante per conquistarlo.",
-      EXPRESS: "EXPRESS! Indovina una consonante per partire.",
-      MISTERO: "MISTERO! Indovina una consonante.",
-      PREMIO: "PREMIO! Indovina una consonante per il buono spesa."
-    }[v] || `${fmt(v)} per lettera. Chiama una consonante.`;
+    const condSuffix = R.conductor >= 0 ? ` (La preme ${G.p[R.conductor].n})` : "";
+    R.msg = ({
+      JOLLY: "JOLLY! Chiama una consonante per conquistarlo.",
+      EXPRESS: "EXPRESS! Chiama una consonante per partire.",
+      MISTERO: "MISTERO! Chiama una consonante.",
+      PREMIO: "PREMIO! Chiama una consonante per il buono spesa."
+    }[v] || `${fmt(v)} per lettera. Chiama una consonante.`) + condSuffix;
     snd.ding(0);
     render();
   }
 }
 
-function confetti() {
-  for (let i = 0; i < 90; i++) {
+function confetti(count = 80) {
+  for (let i = 0; i < count; i++) {
     const d = document.createElement("i");
     d.className = "conf";
     d.style.cssText = `left:${Math.random() * 98}vw;background:${rnd(PC)};animation-duration:${2 + Math.random() * 2.5}s`;
@@ -1228,62 +1630,134 @@ function view(i) {
 
   const v = {
     msg: R ? R.msg : "Guarda lo schermo!",
-    cat: R ? R.cat : "",
+    cat: R && R.cat ? R.cat : "",
     pot: p.pot,
     tot: p.tot,
+    role: "wait",
+    hint: "",
     letters: "",
     used: "",
     showKeys: false
   };
-  if (!R || R.over || paused) return v;
+  if (!R || paused) return v;
 
-  const mine = R.turn === i, k = clockOf();
+  if (R.mode === "end") {
+    const ranked = R.rank.find(r => r.n === p.n);
+    v.msg = ranked
+      ? (ranked.rank === 1 ? `HAI VINTO! 1° posto · ${fmt(p.tot)}` : `Classifica: ${ranked.rank}° posto · ${fmt(p.tot)}`)
+      : "Partita finita!";
+    return v;
+  }
+
+  if (R.mode === "choice") {
+    v.msg = "Fine manche! Decidete sulla TV: Gran Finale o Classifica.";
+    return v;
+  }
+
+  if (R.over) return v;
+
+  const mine = R.turn === i;
+  const isCond = R.mode === "round" && R.conductor === i;
+  const k = clockOf();
   if (k && (mine || R.solving === i)) v.time = R[k];
 
   if (R.mode === "toss" || R.mode === "cross") {
-    if (R.solving === i) v.answer = true;
+    if (R.solving === i) { v.role = "active"; v.answer = true; }
     else if (R.solving == null && !R.locked.has(i)) v.buzz = true;
+    return v;
+  }
+
+  if (R.mode === "final") {
+    if (!mine) {
+      v.msg = `Gran Finale: gioca ${G.p[R.turn].n}!`;
+      return v;
+    }
+    v.role = "finalist";
+    if (R.phase === "pick") {
+      v.showKeys = true;
+      v.letters = [...ALPHA].filter(canLetter).join("");
+      v.sel = R.sel.join("");
+      v.reveal = R.sel.length === 4;
+      v.hint = "Scegli 3 consonanti e 1 vocale (RSTLNE già regalate).";
+    } else if (R.phase === "guess") {
+      v.answer = true;
+      v.hint = "Indovina la frase prima che scada il tempo!";
+    } else if (R.phase === "between") {
+      v.nextFinal = R.gameIdx < 2 ? `Gioco ${R.gameIdx + 2} di 3` : "Vai alle buste!";
+    } else if (R.phase === "chooseEnv") {
+      v.envChoices = R.results.map((st, idx) => st === "won" ? idx : -1).filter(idx => idx >= 0);
+      v.hint = "Scegli una delle buste verdi vinte!";
+    } else if (R.phase === "envReveal") {
+      v.nextFinal = "Classifica finale";
+    }
+    return v;
+  }
+
+  // Classic round with rotating conductor
+  if (R.revealing) {
+    v.role = isCond ? "conductor" : (mine ? "active" : "wait");
+    v.msg = `Lettera ${R.revealing.letter} sul tabellone...`;
+    return v;
+  }
+
+  if (isCond) {
+    v.role = "conductor";
+    const activeName = G.p[R.turn].n;
+    const activePot = G.p[R.turn].pot;
+    v.msg = `Tocca a ${activeName}`;
+    v.used = !G.hard ? [...R.called].join("") : "";
+    v.showKeys = R.step !== "mystery" && R.solving == null;
+    v.letters = [...ALPHA].filter(canLetter).join("");
+
+    if (R.step === "mystery") v.hint = `In attesa della scelta mistero di ${activeName}...`;
+    else if (R.solving != null) v.hint = `${activeName} sta provando a risolvere...`;
+    else if (R.step === "letter") v.hint = `Premi la consonante chiamata a voce da ${activeName}!`;
+    else if (activePot >= VOWEL()) v.hint = `Attendi il giro oppure premi la vocale (${VOWEL()} €) chiamata da ${activeName}.`;
+    else v.hint = `In attesa che ${activeName} giri la ruota...`;
     return v;
   }
 
   if (!mine) {
     v.msg = `Tocca a ${G.p[R.turn].n}`;
+    v.hint = R.conductor >= 0 ? `Conduce ${G.p[R.conductor].n}` : "";
     return v;
   }
 
-  v.mine = true;
-  if (!G.hard && (R.mode === "round" || R.mode === "speed")) {
-    v.used = [...R.called].join("");
-  }
-
-  if (R.mode === "final") {
-    if (R.phase === "env") {
-      v.env = R.env.length;
-    } else if (R.phase === "pick") {
-      v.showKeys = true;
-      v.letters = [...ALPHA].filter(canLetter).join("");
-      v.sel = R.sel.join("");
-      v.reveal = R.sel.length === 4;
-    } else {
-      v.answer = true;
-    }
-    return v;
-  }
-
-  v.showKeys = R.mode === "round" ? (R.step !== "mystery" && R.solving == null) : R.step === "letter";
-  v.letters = [...ALPHA].filter(canLetter).join("");
-  v.spin = !R.busy && ((R.mode === "round" && R.step === "choose" && left(false)) || (R.mode === "speed" && R.step === "host"));
+  v.role = "active";
+  v.spin = !R.busy && R.step === "choose" && left(false);
   v.answer = canSolve() || R.solving === i;
   v.mystery = R.step === "mystery";
+
+  // Solo mode (1 player) keeps keyboard on the player's own phone; conducted rounds NEVER show keys to players
+  if (R.conductor < 0) {
+    v.showKeys = R.step !== "mystery" && R.solving == null;
+    v.letters = [...ALPHA].filter(canLetter).join("");
+    v.used = !G.hard ? [...R.called].join("") : "";
+  } else if (R.step === "letter") {
+    v.hint = `Chiama la consonante a voce! La preme ${G.p[R.conductor].n}.`;
+  } else if (R.step === "choose" && p.pot >= VOWEL()) {
+    v.hint = `Gira la ruota, risolvi o chiama una vocale (${VOWEL()} €) a voce.`;
+  }
   return v;
 }
 
 function act(a) {
   if (paused) return;
   const i = G ? G.p.findIndex(p => p.n.toLowerCase() === String(a.name).toLowerCase()) : -1;
-  if (!R || i < 0) return;
+  if (!R || i < 0 || R.revealing) return;
 
   if (a.type === "buzz") return buzz(i);
+
+  // During conducted classic rounds, ONLY the conductor may press letters
+  if (a.type === "letter") {
+    if (R.mode === "round" && R.conductor >= 0) {
+      if (i === R.conductor) guess(a.value, true);
+      return;
+    }
+    if (i === R.turn) guess(a.value, true);
+    return;
+  }
+
   if (a.type === "solve") {
     if (R.mode === "final") { if (i === R.turn) submit(a.value); }
     else {
@@ -1295,10 +1769,10 @@ function act(a) {
 
   if (i !== R.turn || R.solving != null) return;
   if (a.type === "spin") spin();
-  else if (a.type === "letter") guess(a.value);
   else if (a.type === "mystery") mystery(a.value);
-  else if (a.type === "env") envelope(a.value);
+  else if (a.type === "env") pickFinalEnvelope(a.value);
   else if (a.type === "reveal") finalReveal();
+  else if (a.type === "nextFinal") nextFinalStep();
 }
 
 async function kickPlayer(name) {
@@ -1352,12 +1826,19 @@ async function netStart() {
 
 /* ---------- 13. Keyboard shortcuts & boot ---------- */
 addEventListener("keydown", e => {
-  if (e.ctrlKey || e.metaKey || e.altKey || paused || e.target.matches("input,textarea,select") || !R || !G) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || paused || e.target.matches("input,textarea,select") || !R || !G || R.revealing) return;
+  if (R.mode === "choice" || R.mode === "end") return;
   const k = e.key.toUpperCase();
   if ((R.mode === "toss" || R.mode === "cross") && k >= "1" && k <= "6") { e.preventDefault(); buzz(+k - 1); }
   else if (e.key === " ") { e.preventDefault(); spin(); }
-  else if (e.key === "Enter" && !e.target.matches("button")) { e.preventDefault(); R.over ? R.next() : startSolve(); }
-  else if (k.length === 1 && ALPHA.includes(k)) guess(k);
+  else if (e.key === "Enter" && !e.target.matches("button")) {
+    e.preventDefault();
+    if (R.over) R.next();
+    else if (R.mode === "final" && ["between", "envReveal"].includes(R.phase)) nextFinalStep();
+    else startSolve();
+  } else if (k.length === 1 && ALPHA.includes(k)) {
+    guess(k, false);
+  }
 });
 
 addEventListener("resize", sizeWheel);

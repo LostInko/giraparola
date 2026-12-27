@@ -15,10 +15,38 @@
       text-align: center;
     }
 
-    button, input { font: inherit; border-radius: 10px; border: 0; padding: 12px; }
-    button { background: #ffc83d; color: #10201f; cursor: pointer; }
-    button:disabled { opacity: .3; cursor: default; }
+    h2 { margin: 0 0 10px; letter-spacing: .04em; color: #ffc83d; }
+
+    button, input { font: inherit; border-radius: 10px; border: 0; padding: 12px 14px; }
+    button { background: #ffc83d; color: #10201f; cursor: pointer; font-weight: 800; }
+    button:disabled { opacity: .28; cursor: default; }
+    button.env-green { background: #46d6a5; color: #07261c; margin: 6px; padding: 16px 22px; }
     input { width: 100%; margin: 8px 0; background: #fff; color: #10201f; }
+
+    .role {
+      display: inline-block;
+      margin: 4px 0 8px;
+      padding: 5px 14px;
+      border-radius: 99px;
+      font-size: 14px;
+      letter-spacing: .06em;
+      text-transform: uppercase;
+    }
+    .role.conductor { background: #7b3fa0; color: #ffc83d; border: 2px solid #ffc83d; }
+    .role.active { background: #46d6a5; color: #07261c; }
+    .role.finalist { background: #ffc83d; color: #10201f; }
+    .role.wait { background: #0f4a48; color: #fff8e7bb; }
+
+    .hint {
+      font-size: 15px;
+      font-weight: 600;
+      color: #fff8e7dd;
+      background: #041c1d;
+      border-radius: 10px;
+      padding: 8px 12px;
+      margin: 8px auto;
+      max-width: 420px;
+    }
 
     .k {
       display: grid;
@@ -45,9 +73,12 @@
       color: #fff8e7;
       font-size: 28px;
       margin: 20px;
+      box-shadow: 0 8px 0 #9f221b;
     }
 
-    .big { font-size: 22px; color: #ffc83d; }
+    .big { font-size: 21px; color: #ffc83d; margin: 8px 0; }
+    #who { font-size: 15px; opacity: .9; }
+    #time { font-size: 20px; color: #46d6a5; margin: 4px 0; }
     #err { color: #ff8d85; min-height: 1.2em; }
   </style>
 </head>
@@ -62,8 +93,10 @@
   </form>
 
   <div id="game" hidden>
+    <div id="role"></div>
     <div id="who"></div>
     <p id="msg" class="big"></p>
+    <div id="hint" class="hint" hidden></div>
     <p id="time"></p>
     <div id="ui"></div>
     <form id="af" hidden>
@@ -109,9 +142,25 @@
       $("#ans").value = "";
     };
 
+    const ROLE_LABEL = {
+      conductor: "🎙️ Conduttore",
+      active: "🎯 Il tuo turno",
+      finalist: "🏆 Finalista",
+      wait: "Attesa"
+    };
+
     function draw(name, v) {
+      const roleEl = $("#role");
+      const rKey = v.role || "wait";
+      roleEl.className = "role " + rKey;
+      roleEl.textContent = ROLE_LABEL[rKey] || "Attesa";
+
       $("#who").textContent = name + (v.tot != null ? ` · manche ${v.pot} € · totale ${v.tot} €` : "");
       $("#msg").textContent = (v.cat ? v.cat + " — " : "") + v.msg;
+
+      const hintEl = $("#hint");
+      hintEl.hidden = !v.hint;
+      hintEl.textContent = v.hint || "";
 
       const ui = $("#ui");
       ui.innerHTML = "";
@@ -142,8 +191,8 @@
         add(ui, "Apri la busta", () => act("mystery", true));
       }
 
-      for (let i = 0; i < (v.env || 0); i++) {
-        add(ui, "Busta " + (i + 1), () => act("env", i));
+      if (v.envChoices && v.envChoices.length) {
+        v.envChoices.forEach(idx => add(ui, `Apri Busta ${idx + 1}`, () => act("env", idx), "env-green"));
       }
 
       if (v.showKeys) {
@@ -163,6 +212,7 @@
       }
 
       if (v.reveal) add(ui, "Scopri le lettere", () => act("reveal"));
+      if (v.nextFinal) add(ui, v.nextFinal, () => act("nextFinal"));
 
       $("#af").hidden = !v.answer;
       if (!v.answer) $("#ans").value = "";
