@@ -1,0 +1,8 @@
+GIRAPAROLA - giocare con i telefoni
+1. Installa Python 3 (python.org) se non c'è già.
+2. Metti i file di questa cartella insieme e apri un terminale qui.
+3. Scrivi:  python3 server.py     (su Windows: py server.py)
+4. Sul computer si apre il gioco tramite il link privato "?host=" mostrato nel terminale: collegalo alla TV (non condividere quel link con i giocatori).
+5. Sui telefoni, stesso Wi-Fi, apri l'indirizzo /play mostrato e inserisci il PIN.
+Se il computer chiede di consentire le connessioni in entrata, accetta solo per la rete di casa.
+Senza telefoni basta il doppio clic su Giraparola.html.

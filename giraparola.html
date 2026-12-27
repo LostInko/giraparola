@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <!-- Character encoding and responsive viewport (TVs and laptops) -->
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Giraparola Show</title>
+
+  <!-- Optional layout/search metadata kept from the original prototype -->
+  <meta name="claude:viewport-fit-sides" content="cover">
+  <meta name="claude:search" content="Gioco a quiz in italiano da giocare sulla TV: si gira una ruota, si chiamano lettere e si indovina la frase. Fino a 6 giocatori, sfida al pulsante, manche, gran finale e classifica. Stile da studio televisivo.">
+
+  <!-- Google Fonts: Bungee (display/logo/board tiles) and Nunito (UI body text) -->
+  <link href="https://fonts.googleapis.com/css2?family=Bungee&family=Nunito:wght@600;800;900&display=swap" rel="stylesheet">
+
+  <!-- TV studio stylesheet (classic link keeps offline file:// play working) -->
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Single mount container replaced dynamically on every render/screen transition -->
+  <div id="app"></div>
+
+  <!-- Load phrase data BEFORE game.js so BANK, MONDO, and CRUCI are defined globally -->
+  <script src="phrases.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>

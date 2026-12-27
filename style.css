@@ -1,0 +1,381 @@
+/* =====================================================================
+   THEME VARIABLES & BASE RESET
+   Layout target: 16:9 TV studio.
+   Left: wheel | Right: board & controls | Bottom: player podiums.
+   --u scales everything proportionally against the tighter viewport side.
+   ===================================================================== */
+:root {
+  --bg: #072b2c;
+  --bg2: #0f4a48;
+  --panel: #0b3a3a;
+  --ink: #fff8e7;
+  --gold: #ffc83d;
+  --coral: #ff5d52;
+  --mint: #46d6a5;
+  --plum: #7b3fa0;
+  --dark: #10201f;
+  --disp: 'Bungee', Impact, sans-serif;
+  --body: 'Nunito', system-ui, sans-serif;
+  --u: min(1vw, 1.6vh);
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+
+body {
+  margin: 0;
+  background: radial-gradient(ellipse at 50% 0, var(--bg2), var(--bg) 70%) var(--bg);
+  color: var(--ink);
+  font: 800 calc(var(--u) * 1.25)/1.25 var(--body);
+  overflow-x: hidden;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+
+h1, h2, .disp {
+  font-family: var(--disp);
+  font-weight: 400;
+  margin: 0;
+  text-wrap: balance;
+}
+
+button, input, select, textarea { font: inherit; color: inherit; }
+
+button {
+  background: var(--panel);
+  border: 2px solid #ffffff30;
+  border-radius: calc(var(--u) * .7);
+  padding: .45em .9em;
+  cursor: pointer;
+}
+button:hover:not(:disabled) { border-color: var(--gold); }
+button:disabled { opacity: .3; cursor: default; }
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
+  outline: 3px solid var(--gold);
+  outline-offset: 2px;
+}
+
+/* Primary action button style */
+.go {
+  background: var(--gold);
+  color: var(--dark);
+  border-color: var(--gold);
+  font-family: var(--disp);
+  font-weight: 400;
+}
+
+input, textarea, select {
+  background: #041c1d;
+  border: 2px solid #ffffff40;
+  border-radius: calc(var(--u) * .6);
+  padding: .4em .7em;
+  max-width: 100%;
+}
+
+/* =====================================================================
+   SHARED LAYOUT CONTAINERS (Setup, Intro, Game, Ending)
+   ===================================================================== */
+.screen {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--u) * 1);
+  padding-block: calc(var(--u) * .8);
+}
+
+.center {
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.logo {
+  font-size: calc(var(--u) * 5);
+  color: var(--gold);
+  text-shadow: 0 .08em 0 var(--coral), 0 .16em 0 #0006;
+}
+
+.row {
+  display: flex;
+  gap: calc(var(--u) * .7);
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+}
+
+.box {
+  background: var(--panel);
+  border: 2px solid #ffffff25;
+  border-radius: calc(var(--u) * 1.2);
+  padding: calc(var(--u) * 1.4);
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--u) * .9);
+  width: min(100%, calc(var(--u) * 56));
+}
+
+/* Player name pill shown in the setup lobby */
+.chip {
+  display: inline-flex;
+  gap: .5em;
+  align-items: center;
+  background: var(--plum);
+  border-radius: 99px;
+  padding: .3em .5em .3em 1em;
+}
+.chip button { padding: 0 .55em; border-radius: 99px; }
+
+header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1em;
+  flex-wrap: wrap;
+}
+header .logo { font-size: calc(var(--u) * 2.2); }
+
+/* Two-column gameplay area: wheel (left) + board/controls (right) */
+main {
+  display: grid;
+  grid-template-columns: calc(var(--u) * 35) minmax(0, 1fr);
+  gap: calc(var(--u) * 1.5);
+  flex: 1;
+  align-items: center;
+}
+
+/* =====================================================================
+   WHEEL AREA
+   ===================================================================== */
+.wheelbox {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1;
+  max-width: 100%;
+}
+#wheel { width: 100%; height: 100%; display: block; cursor: pointer; }
+
+/* Fixed triangular pointer at 12 o'clock above the wheel */
+.pointer {
+  position: absolute;
+  left: 50%;
+  top: -1%;
+  translate: -50% 0;
+  width: 8%;
+  height: 11%;
+  background: var(--ink);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+
+/* =====================================================================
+   BOARD, CATEGORY PILL, STATUS MESSAGE & KEYBOARD
+   ===================================================================== */
+.right {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--u) * .8);
+  align-items: center;
+  min-width: 0;
+}
+
+.cat {
+  font-family: var(--disp);
+  text-transform: uppercase;
+  background: var(--coral);
+  color: var(--dark);
+  border-radius: 99px;
+  padding: .15em 1.4em;
+  font-size: calc(var(--u) * 2);
+  text-align: center;
+}
+
+/* 14 columns × 4 rows TV puzzle board */
+.board {
+  display: grid;
+  grid-template-columns: repeat(14, minmax(0, calc(var(--u) * 3.9)));
+  gap: calc(var(--u) * .3);
+  justify-content: center;
+  width: 100%;
+  background: #031718;
+  padding: calc(var(--u) * .9);
+  border-radius: calc(var(--u) * 1.2);
+  border: calc(var(--u) * .35) solid var(--gold);
+  box-shadow: 0 0 calc(var(--u) * 3) #ffc83d55;
+}
+
+.tile {
+  aspect-ratio: 3/4;
+  background: var(--bg2);
+  border-radius: 14%;
+  display: grid;
+  place-items: center;
+  font: 400 calc(var(--u) * 2.9)/1 var(--disp);
+  color: var(--dark);
+}
+.tile.on { background: var(--ink); }
+.tile.new { animation: flip .6s; }
+
+@keyframes flip {
+  0% { transform: rotateY(90deg); background: var(--mint); }
+  60% { background: var(--mint); }
+  100% { transform: none; }
+}
+
+/* Compact square grid override used during the Crossword mini-game */
+.board.cross { width: auto; gap: 2px; }
+.cross .tile { aspect-ratio: 1; font-size: calc(var(--u) * 1.7); }
+
+.msg {
+  min-height: 2.6em;
+  font-size: calc(var(--u) * 1.7);
+  text-align: center;
+  color: var(--gold);
+  display: grid;
+  place-items: center;
+}
+
+/* 26-letter TV keyboard (2 rows of 13 keys on widescreen) */
+.keys {
+  display: grid;
+  grid-template-columns: repeat(13, minmax(0, calc(var(--u) * 4)));
+  gap: calc(var(--u) * .35);
+  justify-content: center;
+  width: 100%;
+}
+.keys button {
+  padding: .3em 0;
+  background: var(--ink);
+  color: var(--dark);
+  font-family: var(--disp);
+  font-weight: 400;
+}
+.keys button.v { background: var(--mint); }
+.keys button.sel { background: var(--gold); outline: 3px solid var(--coral); }
+.keys button.used, .keys button.used:disabled {
+  opacity: 1;
+  background: #3a1517;
+  color: #ff8d85;
+  border: 3px solid var(--coral);
+  text-decoration: line-through;
+  text-decoration-thickness: 3px;
+}
+
+.usedline { font-size: calc(var(--u) * 1.4); text-align: center; }
+.usedline b { color: #ff8d85; white-space: pre-wrap; }
+
+/* =====================================================================
+   INTRO ANIMATIONS, OVERLAYS, TIMERS & LOBBY JOIN BOX
+   ===================================================================== */
+.title {
+  font-size: calc(var(--u) * 8);
+  animation: pop 1.2s cubic-bezier(.2, 1.6, .4, 1) both;
+}
+@keyframes pop { from { transform: scale(.2) rotate(-12deg); opacity: 0; } }
+
+.steps {
+  display: flex;
+  gap: calc(var(--u) * 1.2);
+  justify-content: center;
+  flex-wrap: wrap;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.steps li {
+  flex: 1 1 calc(var(--u) * 20);
+  max-width: calc(var(--u) * 23);
+  background: var(--panel);
+  border: 3px solid var(--gold);
+  border-radius: calc(var(--u) * 1.2);
+  padding: calc(var(--u) * 1.4);
+  animation: rise .6s both;
+}
+.steps li:first-child { animation-delay: .5s; }
+.steps li:nth-child(2) { animation-delay: 1s; }
+.steps li:nth-child(3) { animation-delay: 1.5s; }
+.steps li:nth-child(4) { animation-delay: 2s; }
+.steps h2 { font-size: calc(var(--u) * 1.6); color: var(--gold); margin-bottom: .5em; }
+@keyframes rise { from { transform: translateY(2em); opacity: 0; } }
+
+.veil {
+  position: fixed;
+  inset: 0;
+  background: #000c;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  z-index: 20;
+  overflow: auto;
+}
+
+.clockrow {
+  display: flex;
+  gap: 1em;
+  align-items: center;
+  justify-content: center;
+  font-size: calc(var(--u) * 1.6);
+  color: var(--ink);
+}
+.clockrow b { font-family: var(--disp); color: var(--gold); font-weight: 400; }
+.clockrow button { font-size: .8em; padding: .2em .7em; }
+
+.joinbox {
+  background: #041c1d;
+  border: 3px dashed var(--gold);
+  border-radius: 1em;
+  padding: .8em;
+}
+.joinbox b { color: var(--gold); font-size: 1.5em; overflow-wrap: anywhere; }
+
+/* =====================================================================
+   PLAYER PODIUMS, RESULTS TABLE & CONFETTI
+   ===================================================================== */
+.players { display: flex; gap: calc(var(--u) * .8); }
+.pod {
+  flex: 1;
+  min-width: 0;
+  background: var(--panel);
+  border: 3px solid #ffffff20;
+  border-radius: calc(var(--u) * 1) calc(var(--u) * 1) 0 0;
+  text-align: center;
+  padding: calc(var(--u) * .5);
+  transition: translate .2s;
+}
+.pod.turn {
+  border-color: var(--gold);
+  background: var(--plum);
+  translate: 0 calc(var(--u) * -.5);
+}
+.pod .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pod .m { font: 400 calc(var(--u) * 2.3)/1.2 var(--disp); color: var(--gold); font-variant-numeric: tabular-nums; }
+.pod small { display: block; font-size: .85em; opacity: .85; }
+
+table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+td, th { padding: .3em .9em; border-bottom: 1px solid #ffffff30; }
+.scroll { overflow-x: auto; max-width: 100%; }
+
+.conf {
+  position: fixed;
+  top: -3vh;
+  width: 1vw;
+  height: 2vh;
+  pointer-events: none;
+  animation: fall linear forwards;
+}
+@keyframes fall { to { transform: translateY(110vh) rotate(720deg); } }
+
+/* =====================================================================
+   PORTRAIT / NARROW SCREENS & REDUCED MOTION
+   ===================================================================== */
+@media (max-aspect-ratio: 1/1) {
+  :root { --u: 1.9vw; }
+  main { grid-template-columns: 1fr; }
+  .wheelbox { width: 80%; margin: auto; }
+  .players { flex-wrap: wrap; }
+  .pod { flex-basis: 30%; }
+  .keys { grid-template-columns: repeat(7, 1fr); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tile.new, .conf, .title, .steps li { animation: none; }
+}

@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Giraparola: il tuo pulsante</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      background: #072b2c;
+      color: #fff8e7;
+      font: 700 18px system-ui, sans-serif;
+      text-align: center;
+    }
+
+    button, input { font: inherit; border-radius: 10px; border: 0; padding: 12px; }
+    button { background: #ffc83d; color: #10201f; cursor: pointer; }
+    button:disabled { opacity: .3; cursor: default; }
+    input { width: 100%; margin: 8px 0; background: #fff; color: #10201f; }
+
+    .k {
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      gap: 6px;
+      margin: 12px 0;
+    }
+    .k button { background: #fff8e7; padding: 12px 0; }
+    .k button.v { background: #46d6a5; }
+    .k button.s { background: #ffc83d; outline: 3px solid #ff5d52; }
+    .k button.used, .k button.used:disabled {
+      opacity: 1;
+      background: #3a1517;
+      color: #ff8d85;
+      border: 2px solid #ff5d52;
+      text-decoration: line-through;
+    }
+
+    .buzz {
+      width: 220px;
+      height: 220px;
+      border-radius: 50%;
+      background: #ff5d52;
+      color: #fff8e7;
+      font-size: 28px;
+      margin: 20px;
+    }
+
+    .big { font-size: 22px; color: #ffc83d; }
+    #err { color: #ff8d85; min-height: 1.2em; }
+  </style>
+</head>
+<body>
+  <h2>GIRAPAROLA</h2>
+
+  <form id="join">
+    <input id="name" maxlength="14" placeholder="Il tuo nome" autocomplete="nickname">
+    <input id="pin" inputmode="numeric" placeholder="PIN sulla TV" autocomplete="off">
+    <button id="go">Entra</button>
+    <p id="err" role="alert"></p>
+  </form>
+
+  <div id="game" hidden>
+    <div id="who"></div>
+    <p id="msg" class="big"></p>
+    <p id="time"></p>
+    <div id="ui"></div>
+    <form id="af" hidden>
+      <input id="ans" placeholder="Scrivi la risposta" autocomplete="off">
+      <button>Invia la risposta</button>
+    </form>
+  </div>
+
+  <script>
+    const ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    const VOW = "AEIOU";
+    const $ = s => document.querySelector(s);
+
+    let token = "", last = "";
+    try { token = localStorage.getItem("gp_token") || ""; } catch (e) {}
+
+    const post = (u, d) => fetch(u, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      cache: "no-store",
+      body: JSON.stringify(d)
+    });
+
+    const act = (type, value) => post("/api/act", { token, type, value });
+
+    $("#join").onsubmit = async e => {
+      e.preventDefault();
+      $("#err").textContent = "";
+      try {
+        const r = await post("/api/join", { name: $("#name").value, pin: $("#pin").value });
+        const d = await r.json();
+        if (!r.ok) { $("#err").textContent = d.error; return; }
+        token = d.token;
+        try { localStorage.setItem("gp_token", token); } catch (err) {}
+      } catch (err) {
+        $("#err").textContent = "Computer non raggiungibile.";
+      }
+    };
+
+    $("#af").onsubmit = e => {
+      e.preventDefault();
+      act("solve", $("#ans").value);
+      $("#ans").value = "";
+    };
+
+    function draw(name, v) {
+      $("#who").textContent = name + (v.tot != null ? ` · manche ${v.pot} € · totale ${v.tot} €` : "");
+      $("#msg").textContent = (v.cat ? v.cat + " — " : "") + v.msg;
+
+      const ui = $("#ui");
+      ui.innerHTML = "";
+
+      const add = (el, label, fn, cls, disabled = false) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = label;
+        b.disabled = disabled;
+        b.onclick = fn;
+        if (cls) b.className = cls;
+        el.append(b, " ");
+        return b;
+      };
+
+      if (v.buzz) {
+        const b = add(ui, "PRENOTA", () => {
+          b.disabled = true;
+          b.textContent = "Prenotato...";
+          act("buzz");
+        }, "buzz");
+      }
+
+      if (v.spin) add(ui, "Gira la ruota", () => act("spin"));
+
+      if (v.mystery) {
+        add(ui, "Tieni i soldi", () => act("mystery", false));
+        add(ui, "Apri la busta", () => act("mystery", true));
+      }
+
+      for (let i = 0; i < (v.env || 0); i++) {
+        add(ui, "Busta " + (i + 1), () => act("env", i));
+      }
+
+      if (v.showKeys) {
+        const valid = v.letters || "";
+        const used = v.used || "";
+        const sel = v.sel || "";
+        const k = document.createElement("div");
+        k.className = "k";
+        for (const l of ALPHA) {
+          const cls = [];
+          if (VOW.includes(l)) cls.push("v");
+          if (sel.includes(l)) cls.push("s");
+          if (used.includes(l)) cls.push("used");
+          add(k, l, () => act("letter", l), cls.join(" "), !valid.includes(l));
+        }
+        ui.append(k);
+      }
+
+      if (v.reveal) add(ui, "Scopri le lettere", () => act("reveal"));
+
+      $("#af").hidden = !v.answer;
+      if (!v.answer) $("#ans").value = "";
+    }
+
+    (async function loop() {
+      try {
+        if (token) {
+          const d = await (await fetch("/api/me?" + encodeURIComponent(token), { cache: "no-store" })).json();
+          if (!d.name) {
+            token = "";
+            last = "";
+            try { localStorage.removeItem("gp_token"); } catch (e) {}
+            $("#err").textContent = "Non sei più nella partita: rientra con il PIN.";
+          } else {
+            const v = d.view || { msg: "Sei dentro! Guarda lo schermo." };
+            $("#time").textContent = v.time != null ? "Tempo: " + v.time : "";
+            const { time, ...rest } = v;
+            const j = JSON.stringify(rest);
+            if (j !== last) {
+              last = j;
+              draw(d.name, rest);
+            }
+          }
+        }
+      } catch (e) {}
+
+      $("#join").hidden = !!token;
+      $("#game").hidden = !token;
+      setTimeout(loop, 150);
+    })();
+  </script>
+</body>
+</html>
