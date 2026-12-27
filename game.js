@@ -24,31 +24,65 @@ const $ = s => document.querySelector(s);
 const app = $("#app");
 const E = s => String(s).replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
 const fmt = n => n.toLocaleString("it-IT") + " €";
-const base = c => c.normalize("NFD")[0].toUpperCase();
+const base = c => (c ? String(c).normalize("NFD").charAt(0).toUpperCase() : "");
 const clean = s => [...String(s).normalize("NFD").toUpperCase()].filter(c => c >= "A" && c <= "Z").join("");
 const rnd = a => a[Math.random() * a.length | 0];
 const shuffle = a => [...a].sort(() => Math.random() - .5);
 const load = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 const reducedMotion = () => window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const midi = m => 440 * Math.pow(2, (m - 69) / 12);
 
-/* ---------- 2. Web Audio synthesizer ---------- */
-let ac, mute = false;
+/* ---------- 2. Web Audio synthesizer (SFX + TV-show background music) ---------- */
+let ac = null, sfxGain = null, musicGain = null, noiseBuf = null;
+let mute = false;
+let musicVol = typeof load("gp_music_vol") === "number" ? load("gp_music_vol") : 0.28;
+let lastMusicVol = musicVol > 0 ? musicVol : 0.28;
+let musicOn = load("gp_music_on") !== false && musicVol > 0;
+let bgmStep = 0, nextNoteTime = 0, bgmModeKey = "";
+
+function ensureAC() {
+  try {
+    if (!ac) {
+      ac = new (window.AudioContext || window.webkitAudioContext)();
+      sfxGain = ac.createGain();
+      sfxGain.gain.value = 1;
+      sfxGain.connect(ac.destination);
+
+      musicGain = ac.createGain();
+      musicGain.gain.value = 0;
+      const lp = ac.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.value = 2600;
+      musicGain.connect(lp).connect(ac.destination);
+
+      // Reusable short noise buffer for soft brushed hi-hats
+      const len = Math.floor(ac.sampleRate * 0.08);
+      noiseBuf = ac.createBuffer(1, len, ac.sampleRate);
+      const data = noiseBuf.getChannelData(0);
+      for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    }
+    if (ac.state === "suspended") ac.resume().catch(() => {});
+    return ac;
+  } catch (e) {
+    return null;
+  }
+}
 
 function tone(f, d = .1, t = 0, type = "triangle", v = .15) {
   if (mute) return;
+  const ctx = ensureAC();
+  if (!ctx) return;
   try {
-    ac = ac || new AudioContext();
-    ac.resume();
-    const o = ac.createOscillator(), g = ac.createGain();
-    const s = ac.currentTime + t;
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    const s = ctx.currentTime + t;
     o.type = type;
     o.frequency.value = f;
     g.gain.setValueAtTime(v, s);
     g.gain.exponentialRampToValueAtTime(.001, s + d);
-    o.connect(g).connect(ac.destination);
+    o.connect(g).connect(sfxGain || ctx.destination);
     o.start(s);
-    o.stop(s + d);
+    o.stop(s + d + .02);
   } catch (e) {}
 }
 
@@ -67,6 +101,168 @@ const snd = {
   win: () => [392, 494, 587, 784, 659, 784, 988].forEach((f, i) => tone(f, .3, i * .13)),
   crac: () => [400, 300, 200, 100].forEach((f, i) => tone(f, .25, i * .18, "sawtooth"))
 };
+
+/* ---------- Background TV-show music engine (8-bar loop, 64 eighth-note steps) ---------- */
+const BGM_SHOW = [
+  { bass: [36, 43, 43], walk: 45, chord: [64, 67, 71], lead: { 0: 76, 2: 79, 4: 76, 6: 74 } }, // Cmaj7
+  { bass: [33, 40, 40], walk: 36, chord: [67, 72, 76], lead: { 0: 72, 2: 76, 4: 69, 6: 72 } }, // Am7
+  { bass: [38, 45, 45], walk: 41, chord: [65, 69, 72], lead: { 0: 74, 2: 77, 4: 69, 6: 72 } }, // Dm7
+  { bass: [31, 38, 38], walk: 40, chord: [65, 67, 71], lead: { 0: 71, 2: 74, 4: 79, 6: 74 } }, // G7
+  { bass: [40, 47, 47], walk: 43, chord: [67, 71, 74], lead: { 0: 76, 2: 79, 4: 71, 6: 74 } }, // Em7
+  { bass: [33, 40, 40], walk: 45, chord: [67, 73, 76], lead: { 0: 73, 2: 76, 4: 69, 6: 76 } }, // A7
+  { bass: [38, 45, 45], walk: 43, chord: [65, 69, 72], lead: { 0: 77, 2: 74, 4: 77, 6: 81 } }, // Dm7
+  { bass: [31, 38, 38], walk: 35, chord: [65, 69, 71], lead: { 0: 79, 2: 74, 4: 71, 6: 74, 7: 77 } } // G9
+];
+
+const BGM_FINAL = [
+  { root: 45, chord: [57, 60, 64] }, // Am
+  { root: 41, chord: [57, 60, 65] }, // F
+  { root: 38, chord: [57, 62, 65] }, // Dm
+  { root: 40, chord: [56, 59, 64] }  // E
+];
+
+function bgmTone(ctx, freq, t, dur, type, peak) {
+  const o = ctx.createOscillator(), g = ctx.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(peak, t + 0.012);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(musicGain);
+  o.start(t);
+  o.stop(t + dur + 0.03);
+}
+
+function bgmKick(ctx, t, peak = 0.34) {
+  const o = ctx.createOscillator(), g = ctx.createGain();
+  o.type = "sine";
+  o.frequency.setValueAtTime(125, t);
+  o.frequency.exponentialRampToValueAtTime(44, t + 0.09);
+  g.gain.setValueAtTime(peak, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
+  o.connect(g).connect(musicGain);
+  o.start(t);
+  o.stop(t + 0.14);
+}
+
+function bgmHat(ctx, t, peak = 0.065) {
+  if (!noiseBuf) return;
+  const src = ctx.createBufferSource();
+  src.buffer = noiseBuf;
+  const hp = ctx.createBiquadFilter();
+  hp.type = "highpass";
+  hp.frequency.value = 5200;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(peak, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.045);
+  src.connect(hp).connect(g).connect(musicGain);
+  src.start(t);
+  src.stop(t + 0.055);
+}
+
+function musicMode() {
+  if (R && R.mode === "final" && R.phase === "guess") return "final";
+  if (R && (R.mode === "toss" || R.mode === "cross")) return "fast";
+  return "show";
+}
+
+function targetMusicGain() {
+  if (!musicOn || mute || paused || musicVol <= 0) return 0;
+  if (!R) return musicVol * 0.72; // Lobby / intro
+  if (R.mode === "end") return musicVol * 1.1;
+  if (R.mode === "choice") return musicVol * 0.75;
+  if (R.revealing || R.solving != null || R.busy) return musicVol * 0.42; // Duck under splash/solving
+  return musicVol;
+}
+
+function updateMusicGain() {
+  if (!ac || !musicGain) return;
+  musicGain.gain.setTargetAtTime(targetMusicGain(), ac.currentTime, 0.08);
+}
+
+function scheduleBgmStep(ctx, t, mode, step) {
+  if (mode === "final") {
+    const bar = BGM_FINAL[Math.floor(step / 8) % BGM_FINAL.length];
+    const b = step % 8;
+    // Suspenseful ticking pulse + rising minor arpeggio
+    bgmTone(ctx, midi(bar.root + (b % 2 ? 12 : 0)), t, 0.16, "triangle", b % 2 ? 0.14 : 0.28);
+    if (b === 0 || b === 4) bgmKick(ctx, t, 0.36);
+    bgmHat(ctx, t, b % 2 === 0 ? 0.055 : 0.085);
+    const arpNote = bar.chord[b % bar.chord.length] + 12;
+    bgmTone(ctx, midi(arpNote), t, 0.18, "sine", 0.085);
+    return;
+  }
+
+  const bar = BGM_SHOW[Math.floor(step / 8) % BGM_SHOW.length];
+  const b = step % 8;
+
+  // Soft studio kick on beats 1 and 3
+  if (b === 0 || b === 4) bgmKick(ctx, t, mode === "fast" ? 0.36 : 0.3);
+
+  // Crisp brushed hi-hat on off-beats (plus subtle pulse in fast rounds)
+  if (b === 2 || b === 6) bgmHat(ctx, t, mode === "fast" ? 0.085 : 0.065);
+  else if (mode === "fast" && b % 2 === 1) bgmHat(ctx, t, 0.032);
+
+  // Bouncy walking bassline
+  if (b === 0) bgmTone(ctx, midi(bar.bass[0]), t, 0.34, "triangle", 0.26);
+  else if (b === 3) bgmTone(ctx, midi(bar.bass[1]), t, 0.18, "triangle", 0.18);
+  else if (b === 4) bgmTone(ctx, midi(bar.bass[2]), t, 0.26, "triangle", 0.24);
+  else if (b === 6) bgmTone(ctx, midi(bar.walk), t, 0.24, "triangle", 0.2);
+
+  // Warm electric-piano chord stabs on off-beats
+  if (b === 2 || b === 6) {
+    bar.chord.forEach(n => bgmTone(ctx, midi(n), t, 0.26, "sine", 0.06));
+  }
+
+  // Cheerful vibraphone-like theme melody (drops out softly every other loop during rounds?)
+  const lead = bar.lead[b];
+  if (lead != null) {
+    bgmTone(ctx, midi(lead), t, b === 7 ? 0.22 : 0.36, "triangle", 0.12);
+    bgmTone(ctx, midi(lead + 12), t, 0.14, "sine", 0.025);
+  }
+}
+
+function bgmTick() {
+  if (!ac || ac.state !== "running") return;
+  updateMusicGain();
+  if (!musicOn || mute || paused || musicVol <= 0) {
+    nextNoteTime = ac.currentTime + 0.06;
+    return;
+  }
+
+  const mode = musicMode();
+  if (mode !== bgmModeKey) {
+    bgmModeKey = mode;
+    bgmStep = 0;
+  }
+  const bpm = mode === "final" ? 130 : mode === "fast" ? 124 : 116;
+  const eighth = 60 / bpm / 2;
+
+  if (nextNoteTime < ac.currentTime || ac.currentTime - nextNoteTime > 0.35 || nextNoteTime - ac.currentTime > 1) {
+    nextNoteTime = ac.currentTime + 0.05;
+  }
+
+  while (nextNoteTime < ac.currentTime + 0.14) {
+    scheduleBgmStep(ac, nextNoteTime, mode, bgmStep);
+    bgmStep = (bgmStep + 1) % (mode === "final" ? 32 : 64);
+    nextNoteTime += eighth;
+  }
+}
+
+setInterval(bgmTick, 35);
+
+function toggleMusic(el) {
+  musicOn = !musicOn;
+  if (musicOn && musicVol <= 0) musicVol = lastMusicVol || 0.28;
+  save("gp_music_on", musicOn);
+  save("gp_music_vol", musicVol);
+  ensureAC();
+  updateMusicGain();
+  if (el) el.textContent = musicOn ? "Musica accesa" : "Musica spenta";
+}
+
+// Unlock audio on the very first user gesture so background music starts smoothly
+addEventListener("pointerdown", () => { ensureAC(); bgmTick(); }, { passive: true });
 
 /* ---------- 3. Global game state ---------- */
 let paused = false, G = null, R = null, names = [], angle = 0, net = null, hostGen = 0, leadToken = 0;
@@ -91,10 +287,22 @@ function firstContestant(cond, baseIdx) {
   return idx === cond ? (idx + 1) % n : idx;
 }
 
+/* Helper: pick starting conductor offset strictly different from the toss-up winner */
+function conductorOffsetForBlock(firstIdx, block, n) {
+  if (n < 2) return -1;
+  const step = n === 2 ? 1 : (block % 2 === 1 ? 1 : 2);
+  return (((firstIdx || 0) + step) % n + n) % n;
+}
+
 /* Helper: compute the conductor index for the current round block & manche (everyone conducts once per round) */
 function conductorFor(block, m) {
   const n = G.p.length;
-  return n >= 2 ? (block - 1 + m - 1) % n : -1;
+  if (n < 2) return -1;
+  const firstIdx = ((G.first || 0) % n + n) % n;
+  const validOffset = typeof G.condOffset === "number" && G.condOffset >= 0 && G.condOffset < n && G.condOffset !== firstIdx
+    ? G.condOffset
+    : conductorOffsetForBlock(firstIdx, block, n);
+  return (validOffset + m - 1) % n;
 }
 
 /* ---------- 4. Board layout, puzzle picker & crossword generator ---------- */
@@ -259,7 +467,7 @@ function go(next) {
 function nextAfterRound() {
   const n = G.p.length;
   if (G.m < n) return { next: "round", block: G.block, m: G.m + 1, label: `Manche ${G.m + 1} di ${n}` };
-  if (G.block === 1) return { next: "toss", block: 2, m: 1, label: "Al Round 2!" };
+  if (G.block === 1) return { next: "toss", block: 2, m: 1, condOffset: null, label: "Al Round 2!" };
   return { next: "cross", block: 2, m: n, label: "Al cruciverba!" };
 }
 
@@ -293,7 +501,7 @@ function startToss() {
     locked: new Set(),
     solving: null,
     ticks: 0,
-    msg: `Round ${G.block} · Il giro del mondo! Prenotati: in palio 500 € e il primo turno.`
+    msg: `Round ${G.block} · Il giro del mondo! Prenotati: in palio 500 € e il primo turno alla ruota.`
   };
   render();
 }
@@ -301,14 +509,17 @@ function startToss() {
 function startRound() {
   G.p.forEach(p => p.pot = 0);
   const conductor = conductorFor(G.block, G.m);
-  const turn = firstContestant(conductor, G.first + G.m - 1);
+  // Toss-up winner (G.first) ALWAYS spins the wheel first on Manche 1
+  const turn = G.m === 1
+    ? (((G.first || 0) % G.p.length) + G.p.length) % G.p.length
+    : firstContestant(conductor, (G.first || 0) + G.m - 1);
   const condNote = conductor >= 0 ? ` Conduce ${G.p[conductor].n}.` : "";
   R = {
     ...puzzle(),
     mode: "round",
     turn,
     conductor,
-    pcKeys: false,
+    pcKeys: true, // PC works as conductor fallback; non-conductor phones remain strictly locked
     step: "choose",
     solving: null,
     revealing: null,
@@ -473,10 +684,11 @@ function canLetter(l) {
 
 /**
  * Call a letter.
- * In classic rounds, plays the giant screen splash and writes matching tiles sequentially onto the board.
- * When `fromPhone` is false and phone multiplayer is active with a conductor, TV input is blocked unless unlocked.
+ * In classic rounds, plays a comfortably paced giant screen splash and writes matching tiles sequentially onto the board.
  */
 function guess(l, fromPhone = false) {
+  l = String(l || "").trim().toUpperCase();
+  if (l.length !== 1 || !ALPHA.includes(l)) return;
   if (!canLetter(l)) return;
 
   if (R.mode === "final") {
@@ -487,32 +699,54 @@ function guess(l, fromPhone = false) {
     return;
   }
 
-  // Enforce strict conductor-only keyboard rule during phone multiplayer
+  // Enforce strict conductor-only keyboard rule during phone multiplayer (unless PC override is active)
   if (R.mode === "round" && R.conductor >= 0 && net && !R.pcKeys && !fromPhone) return;
 
-  const p = G.p[R.turn];
+const p = G.p[R.turn];
   const v = VOW.includes(l);
   const again = R.called.has(l);
   R.called.add(l);
-  if (v) p.pot -= VOWEL();
 
   const cells = boardCells(R.text);
   const hits = [];
   cells.forEach((ch, pos) => {
+    if (!ch || ch === " ") return;
     const b = base(ch);
     if (b >= "A" && b <= "Z" && b === l) hits.push(pos);
   });
 
-  const n = R.shown.has(l) ? 0 : hits.length;
+  const alreadyPresent = R.shown.has(l) && hits.length > 0;
+  if (v && !alreadyPresent) p.pot -= VOWEL();
+
+  const n = alreadyPresent ? 0 : hits.length;
   const me = R;
   const byName = R.conductor >= 0 ? G.p[R.conductor].n : p.n;
   const rm = reducedMotion();
 
-  R.revealing = { letter: l, phase: "show", count: n, again, by: byName, active: p.n };
+  R.revealing = { letter: l, phase: "show", count: n, again, isVow: v, by: byName, active: p.n };
   render();
 
+  // Hold the giant letter on screen long enough to read clearly from across the room
   setTimeout(() => {
     if (R !== me || !R.revealing) return;
+
+    // Already called AND present on the board -> no penalty, no extra money, choose again
+    if (alreadyPresent) {
+      R.revealing.phase = "repeat";
+      tone(440, .1, 0, "triangle", .12);
+      tone(520, .14, .1, "triangle", .12);
+      render();
+      setTimeout(() => {
+        if (R !== me) return;
+        R.revealing = null;
+        const promptAgain = (!v || R.express)
+          ? "scegli un'altra consonante!"
+          : "continua il turno (nessun addebito).";
+        R.msg = `La ${l} è già sul tabellone: ${p.n}, ${promptAgain}`;
+        render();
+      }, rm ? 550 : 1650);
+      return;
+    }
 
     if (!n) {
       R.revealing.phase = "miss";
@@ -524,7 +758,7 @@ function guess(l, fromPhone = false) {
         const why = again ? `La ${l} era già uscita!` : `Nessuna ${l}.`;
         if (R.express) { p.pot = 0; why2(why); }
         else fail(why);
-      }, rm ? 300 : 850);
+      }, rm ? 600 : 1850);
       return;
     }
 
@@ -537,7 +771,7 @@ function guess(l, fromPhone = false) {
       R.revealing = null;
       render(); // Close splash overlay before writing tiles one by one
 
-      const stepMs = rm ? 40 : Math.min(340, Math.max(170, Math.round(1350 / hits.length)));
+      const stepMs = rm ? 80 : Math.min(420, Math.max(230, Math.round(1800 / hits.length)));
       hits.forEach((pos, idx) => {
         setTimeout(() => {
           if (R !== me) return;
@@ -580,9 +814,9 @@ function guess(l, fromPhone = false) {
           : `${n} ${l} sul tabellone!${extra}`;
         R.key = null;
         render();
-      }, hits.length * stepMs + (rm ? 80 : 280));
-    }, rm ? 250 : 620);
-  }, rm ? 200 : 540);
+      }, hits.length * stepMs + (rm ? 180 : 600));
+    }, rm ? 550 : 1650);
+  }, rm ? 450 : 1200);
 }
 
 function why2(why) {
@@ -711,14 +945,18 @@ function submit(text) {
 
 function tossEnd(i) {
   const start = i != null ? i : rnd(G.p.map((_, idx) => idx));
+  const condOffset = conductorOffsetForBlock(start, G.block, G.p.length);
   G.first = start;
+  G.condOffset = condOffset;
   G.m = 1;
   if (i != null) { G.p[i].tot += 500; snd.win(); confetti(40); }
   R.turn = start;
   endBoard(
-    i != null ? `Bravo ${G.p[i].n}! +500 €. Primi alla ruota!` : `Nessuno l'ha presa. Si parte al Round ${G.block}!`,
+    i != null
+      ? `Bravo ${G.p[i].n}! +500 €. È il primo a girare la ruota!`
+      : `Nessuno l'ha presa. Parte ${G.p[start].n} alla ruota (Round ${G.block})!`,
     `Inizia Round ${G.block}`,
-    { next: "round", block: G.block, m: 1 }
+    { next: "round", block: G.block, m: 1, first: start, condOffset }
   );
 }
 
@@ -914,7 +1152,7 @@ function keysHTML() {
   let note = "";
   if (hasNetCond) {
     note = `<div class="keys-note">
-      <span>${tvLocked ? `Tastiera riservata al telefono di <b style="color:var(--gold)">${E(G.p[R.conductor].n)}</b>` : "Override tastiera PC attivo"}</span>
+      <span>${tvLocked ? `Tastiera PC bloccata · usa il telefono di <b style="color:var(--gold)">${E(G.p[R.conductor].n)}</b>` : `Tastiera PC attiva · conduttore: <b style="color:var(--gold)">${E(G.p[R.conductor].n)}</b>`}</span>
       <button type="button" class="ghost" id="toggle-pc">${tvLocked ? "Sblocca tastiera PC" : "Blocca tastiera PC"}</button>
     </div>`;
   }
@@ -927,12 +1165,16 @@ function keysHTML() {
 
 function splashHTML() {
   if (!R.revealing) return "";
-  const { letter, phase, count, again, by } = R.revealing;
+  const { letter, phase, count, again, isVow, by } = R.revealing;
   const resText = phase === "hit"
     ? (count === 1 ? "Presente 1 volta!" : `Presente ${count} volte!`)
-    : phase === "miss"
-      ? (again ? `La ${letter} era già uscita!` : `Nessuna ${letter}!`)
-      : "";
+    : phase === "repeat"
+      ? ((!isVow || R.express)
+          ? "Già sul tabellone! Scegli un'altra consonante."
+          : "Già sul tabellone! Nessun addebito, continua.")
+      : phase === "miss"
+        ? (again ? `La ${letter} era già uscita!` : `Nessuna ${letter}!`)
+        : "";
   return `<div class="letter-splash ${phase}" aria-live="assertive">
     <div class="splash-who">${E(by)} ha premuto</div>
     <div class="splash-tile">${E(letter)}</div>
@@ -1017,6 +1259,7 @@ function header() {
     <div class="disp">${title()}</div>
     <div class="row">
       ${btn("bopt", "Opzioni")}
+      ${btn("bmus", musicOn ? "Musica accesa" : "Musica spenta")}
       ${btn("bm", mute ? "Audio spento" : "Audio acceso")}
       ${btn("bf", "Schermo intero")}
       ${btn("bx", R.quit ? "Confermi l'uscita?" : "Esci")}
@@ -1077,7 +1320,9 @@ function renderChoice() {
 function bindHeader() {
   const on = (s, f) => { const e = $(s); if (e) e.onclick = f; };
   on("#bopt", options);
-  on("#bm", () => { mute = !mute; render(); });
+  const bmus = $("#bmus");
+  if (bmus) bmus.onclick = () => toggleMusic(bmus);
+  on("#bm", () => { mute = !mute; updateMusicGain(); render(); });
   on("#bf", full);
   on("#bx", () => { if (R.quit) setup(); else { R.quit = true; render(); } });
 }
@@ -1194,6 +1439,7 @@ function setup() {
       </details>
       <button class="go" id="start">Inizia lo show</button>
       ${old ? '<button id="res">Riprendi l\'ultima partita</button>' : ""}
+      <button type="button" class="ghost" id="bmus-setup">${musicOn ? "Musica accesa" : "Musica spenta"}</button>
       <div id="err" role="alert"></div>
     </div>
   </div>`;
@@ -1201,6 +1447,7 @@ function setup() {
   $("#own").value = load("gp_own") || "";
   list();
   joinInfo();
+  $("#bmus-setup").onclick = () => toggleMusic($("#bmus-setup"));
 
   $("#f").onsubmit = e => {
     e.preventDefault();
@@ -1227,6 +1474,7 @@ function setup() {
       block: 1,
       m: 1,
       first: 0,
+      condOffset: null,
       hist: [],
       custom
     };
@@ -1238,6 +1486,7 @@ function setup() {
       G = old;
       G.block = G.block || 1;
       G.m = G.m || 1;
+      if (typeof G.condOffset !== "number") G.condOffset = null;
       G.p.forEach(p => { p.wins = p.wins || 0; p.jolly = p.jolly || 0; });
       if (G.next === "speed") G.next = "choice";
       names = G.p.map(p => p.n);
@@ -1291,7 +1540,7 @@ function intro() {
     <h1 class="logo title">GIRAPAROLA</h1>
     <div class="disp">Benvenuti ${G.p.map(p => E(p.n)).join(", ")}!</div>
     <ol class="steps">
-      <li><h2>1. Due Round</h2>Ogni round apre con il Giro del mondo al pulsante, poi ${n} manche classiche.</li>
+      <li><h2>1. Due Round</h2>Ogni round apre con il Giro del mondo al pulsante (+500 € e primo giro alla ruota!), poi ${n} manche classiche.</li>
       <li><h2>2. Il Conduttore</h2>A turno 1 giocatore conduce e ha la tastiera esclusiva: la lettera esplode grande sullo schermo! ${letterRule}</li>
       <li><h2>3. Cruciverba</h2>Sfida al pulsante su griglia numerata: 500 € per parola!</li>
       <li><h2>4. Finale o Podio</h2>Scegliete se giocare i 3 giochi per le buste verdi o passare alla classifica stile Kahoot.</li>
@@ -1313,11 +1562,13 @@ function options() {
       `<option value="${v}" ${v === cur ? "selected" : ""}>${f(v)}</option>`
     ).join("")}</select></label>`;
   const s = v => v ? v + " secondi" : "Senza limite";
+  const mv = v => ({ 0: "Spenta", 0.14: "Bassa", 0.28: "Media", 0.45: "Alta" }[v] || "Media");
 
   const body = () => {
     d.innerHTML = `<div class="box" role="dialog" aria-label="Opzioni">
       <h2>Opzioni (gioco in pausa)</h2>
       ${sel("o-hard", "Difficoltà", [1, 0], G.hard, v => v ? "Difficile" : "Normale")}
+      ${sel("o-mus", "Musica di sottofondo", [0, 0.14, 0.28, 0.45], musicOn ? musicVol : 0, mv)}
       ${sel("o-secs", "Tempo per mossa", [0, 15, 30, 45, 60, 90, 120], G.secs, s)}
       ${sel("o-buzzs", "Risposta al pulsante", [10, 20, 30, 45, 60], G.buzzs, s)}
       ${sel("o-fin", "Tempo per gioco finale", [10, 15, 20, 30, 45, 60], G.fin, s)}
@@ -1328,8 +1579,18 @@ function options() {
     d.querySelectorAll("select").forEach(e => {
       e.onchange = () => {
         const k = e.id.slice(2), v = +e.value;
-        if (k === "hard") { Object.assign(G, preset(v)); body(); }
-        else {
+        if (k === "mus") {
+          musicVol = v;
+          musicOn = v > 0;
+          if (v > 0) lastMusicVol = v;
+          save("gp_music_on", musicOn);
+          save("gp_music_vol", musicVol);
+          ensureAC();
+          updateMusicGain();
+        } else if (k === "hard") {
+          Object.assign(G, preset(v));
+          body();
+        } else {
           G[k] = v;
           if (R) {
             if (k === "secs") R.key = null;
@@ -1339,7 +1600,7 @@ function options() {
         }
       };
     });
-    d.querySelector("#o-ok").onclick = () => { d.remove(); paused = false; render(); };
+    d.querySelector("#o-ok").onclick = () => { d.remove(); paused = false; updateMusicGain(); render(); };
   };
   body();
   document.body.append(d);
@@ -1410,7 +1671,7 @@ function ending() {
     ${runnersHTML ? `<div class="runners" id="runners">${runnersHTML}</div>` : ""}
     <button type="button" class="ghost" id="skip-pod">Salta animazione</button>
     <div class="kahoot-actions" id="k-actions">
-      <div class="row">${btn("again", "Rivincita", true, true)}${btn("new", "Nuovi giocatori")}</div>
+      <div class="row">${btn("again", "Rivincita", true, true)}${btn("new", "Nuovi giocatori")}${btn("bmus-end", musicOn ? "Musica accesa" : "Musica spenta")}</div>
       <details>
         <summary>Mostra dettaglio manche (${hist.length})</summary>
         <div class="scroll"><table style="width:100%">
@@ -1437,6 +1698,7 @@ function ending() {
   };
 
   $("#skip-pod").onclick = () => showAll(false);
+  $("#bmus-end").onclick = () => toggleMusic($("#bmus-end"));
   $("#again").onclick = () => {
     leadToken++;
     G = {
@@ -1445,6 +1707,7 @@ function ending() {
       block: 1,
       m: 1,
       first: 0,
+      condOffset: null,
       next: "toss",
       hist: [],
       crossDone: false
@@ -1571,10 +1834,22 @@ function spin() {
   const t0 = performance.now();
   const seg = Math.PI * 2 / W.length;
   const me = R;
-  let last = -1;
+  let last = -1, done = false;
+
+  const finish = () => {
+    if (done || R !== me) return;
+    done = true;
+    angle = from + delta;
+    drawWheel();
+    const i = Math.floor((((-angle) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2)) / seg) % W.length;
+    if (paused) { R.busy = false; R.msg = "Gira di nuovo."; render(); }
+    else landed(W[i]);
+  };
+
+  const fallback = setTimeout(finish, 4800);
 
   (function anim(now) {
-    if (R !== me) return;
+    if (done || R !== me) { clearTimeout(fallback); return; }
     const k = Math.min(1, Math.max(0, (now - t0) / 4500));
     angle = from + delta * (1 - Math.pow(1 - k, 3.2));
     drawWheel();
@@ -1583,8 +1858,7 @@ function spin() {
     if (i !== last) { last = i; snd.tick(); }
 
     if (k < 1) requestAnimationFrame(anim);
-    else if (paused) { R.busy = false; R.msg = "Gira di nuovo."; render(); }
-    else landed(W[i]);
+    else { clearTimeout(fallback); finish(); }
   })(t0);
 }
 
@@ -1693,10 +1967,11 @@ function view(i) {
     return v;
   }
 
-  // Classic round with rotating conductor
-  if (R.revealing) {
+ if (R.revealing) {
     v.role = isCond ? "conductor" : (mine ? "active" : "wait");
-    v.msg = `Lettera ${R.revealing.letter} sul tabellone...`;
+    v.msg = R.revealing.phase === "repeat"
+      ? `La ${R.revealing.letter} è già sul tabellone: scegli di nuovo.`
+      : `Lettera ${R.revealing.letter} sul tabellone...`;
     return v;
   }
 
@@ -1708,12 +1983,15 @@ function view(i) {
     v.used = !G.hard ? [...R.called].join("") : "";
     v.showKeys = R.step !== "mystery" && R.solving == null;
     v.letters = [...ALPHA].filter(canLetter).join("");
+    v.answer = canSolve() || R.solving != null;
+    v.answerLabel = `Soluzione detta da ${activeName}`;
 
-    if (R.step === "mystery") v.hint = `In attesa della scelta mistero di ${activeName}...`;
-    else if (R.solving != null) v.hint = `${activeName} sta provando a risolvere...`;
+    if (R.busy) v.hint = `La ruota sta girando per ${activeName}...`;
+    else if (R.step === "mystery") v.hint = `In attesa della scelta mistero di ${activeName}...`;
+    else if (R.solving != null) v.hint = `Scrivi la soluzione detta da ${activeName} e premi Invia.`;
     else if (R.step === "letter") v.hint = `Premi la consonante chiamata a voce da ${activeName}!`;
-    else if (activePot >= VOWEL()) v.hint = `Attendi il giro oppure premi la vocale (${VOWEL()} €) chiamata da ${activeName}.`;
-    else v.hint = `In attesa che ${activeName} giri la ruota...`;
+    else if (activePot >= VOWEL()) v.hint = `Attendi il giro, premi la vocale (${VOWEL()} €) o scrivi la soluzione detta da ${activeName}.`;
+    else v.hint = `Attendi che ${activeName} giri la ruota (oppure scrivi la soluzione qui sotto).`;
     return v;
   }
 
@@ -1724,43 +2002,56 @@ function view(i) {
   }
 
   v.role = "active";
-  v.spin = !R.busy && R.step === "choose" && left(false);
-  v.answer = canSolve() || R.solving === i;
+  v.spin = !R.busy && !R.revealing && R.step === "choose" && left(false);
   v.mystery = R.step === "mystery";
 
-  // Solo mode (1 player) keeps keyboard on the player's own phone; conducted rounds NEVER show keys to players
+  // Solo mode (1 player) keeps letters and solve input.
+  // In conducted rounds, contestants NEVER get letters or the full-solution form.
   if (R.conductor < 0) {
+    v.answer = canSolve() || R.solving === i;
     v.showKeys = R.step !== "mystery" && R.solving == null;
     v.letters = [...ALPHA].filter(canLetter).join("");
     v.used = !G.hard ? [...R.called].join("") : "";
-  } else if (R.step === "letter") {
-    v.hint = `Chiama la consonante a voce! La preme ${G.p[R.conductor].n}.`;
-  } else if (R.step === "choose" && p.pot >= VOWEL()) {
-    v.hint = `Gira la ruota, risolvi o chiama una vocale (${VOWEL()} €) a voce.`;
+  } else {
+    v.answer = false;
+    if (R.busy) v.hint = "La ruota sta girando...";
+    else if (R.step === "letter") v.hint = `Chiama la consonante a voce! La preme ${G.p[R.conductor].n}.`;
+    else if (R.step === "choose" && p.pot >= VOWEL()) v.hint = `Gira la ruota, oppure dì a voce una vocale (${VOWEL()} €) o la soluzione.`;
+    else if (R.step === "choose") v.hint = `Gira la ruota (oppure dì la soluzione a voce a ${G.p[R.conductor].n}).`;
   }
   return v;
 }
 
 function act(a) {
   if (paused) return;
-  const i = G ? G.p.findIndex(p => p.n.toLowerCase() === String(a.name).toLowerCase()) : -1;
+  const sender = String(a && a.name || "").trim().toLowerCase();
+  const i = G ? G.p.findIndex(p => p.n.trim().toLowerCase() === sender) : -1;
   if (!R || i < 0 || R.revealing) return;
 
   if (a.type === "buzz") return buzz(i);
 
   // During conducted classic rounds, ONLY the conductor may press letters
   if (a.type === "letter") {
+    const l = String(a.value || "").trim().toUpperCase();
     if (R.mode === "round" && R.conductor >= 0) {
-      if (i === R.conductor) guess(a.value, true);
+      if (i === R.conductor) guess(l, true);
       return;
     }
-    if (i === R.turn) guess(a.value, true);
+    if (i === R.turn) guess(l, true);
     return;
   }
 
+  // During conducted classic rounds, ONLY the conductor may submit the full solution
+  // (sets R.solving to R.turn so points/penalties apply to the contestant, NOT the conductor)
   if (a.type === "solve") {
-    if (R.mode === "final") { if (i === R.turn) submit(a.value); }
-    else {
+    if (R.mode === "final") {
+      if (i === R.turn) submit(a.value);
+    } else if (R.mode === "round" && R.conductor >= 0) {
+      if (i !== R.conductor || R.over || R.busy || R.step === "mystery") return;
+      if (!clean(a.value)) return;
+      if (R.solving == null) R.solving = R.turn;
+      submit(a.value);
+    } else {
       if (R.solving == null && i === R.turn) startSolve();
       if (R.solving === i) submit(a.value);
     }
@@ -1789,6 +2080,33 @@ async function kickPlayer(name) {
   } catch (e) {}
 }
 
+// Single-host tab lock prevents duplicate TV tabs from wiping /api/host views or stealing actions
+const TAB_ID = Math.random().toString(36).slice(2);
+const HOST_LOCK_KEY = "gp_active_host";
+
+function claimHostLock() {
+  const now = Date.now();
+  let cur = null;
+  try { cur = JSON.parse(localStorage.getItem(HOST_LOCK_KEY)); } catch (e) {}
+  const inGame = !!(G && R);
+
+  if (cur && cur.id !== TAB_ID && now - cur.t < 1500) {
+    if (cur.inGame && !inGame) return false;
+    if (!cur.inGame && !inGame) return false;
+  }
+  try {
+    localStorage.setItem(HOST_LOCK_KEY, JSON.stringify({ id: TAB_ID, t: now, inGame }));
+  } catch (e) {}
+  return true;
+}
+
+addEventListener("pagehide", () => {
+  try {
+    const cur = JSON.parse(localStorage.getItem(HOST_LOCK_KEY));
+    if (cur && cur.id === TAB_ID) localStorage.removeItem(HOST_LOCK_KEY);
+  } catch (e) {}
+});
+
 async function netStart() {
   if (!["http:", "https:"].includes(location.protocol)) return;
 
@@ -1803,6 +2121,11 @@ async function netStart() {
   joinInfo();
 
   (async function loop() {
+    if (!claimHostLock()) {
+      setTimeout(loop, 250);
+      return;
+    }
+
     const gen = hostGen;
     try {
       const views = {};

@@ -18,7 +18,13 @@
     h2 { margin: 0 0 10px; letter-spacing: .04em; color: #ffc83d; }
 
     button, input { font: inherit; border-radius: 10px; border: 0; padding: 12px 14px; }
-    button { background: #ffc83d; color: #10201f; cursor: pointer; font-weight: 800; }
+    button {
+      background: #ffc83d;
+      color: #10201f;
+      cursor: pointer;
+      font-weight: 800;
+      touch-action: manipulation;
+    }
     button:disabled { opacity: .28; cursor: default; }
     button.env-green { background: #46d6a5; color: #07261c; margin: 6px; padding: 16px 22px; }
     input { width: 100%; margin: 8px 0; background: #fff; color: #10201f; }
@@ -80,6 +86,7 @@
     #who { font-size: 15px; opacity: .9; }
     #time { font-size: 20px; color: #46d6a5; margin: 4px 0; }
     #err { color: #ff8d85; min-height: 1.2em; }
+    #status { min-height: 1.2em; font-size: 15px; margin: 6px 0; }
   </style>
 </head>
 <body>
@@ -97,6 +104,7 @@
     <div id="who"></div>
     <p id="msg" class="big"></p>
     <div id="hint" class="hint" hidden></div>
+    <div id="status" role="status"></div>
     <p id="time"></p>
     <div id="ui"></div>
     <form id="af" hidden>
@@ -110,7 +118,7 @@
     const VOW = "AEIOU";
     const $ = s => document.querySelector(s);
 
-    let token = "", last = "";
+    let token = "", last = "", statusTimer = null;
     try { token = localStorage.getItem("gp_token") || ""; } catch (e) {}
 
     const post = (u, d) => fetch(u, {
@@ -120,7 +128,31 @@
       body: JSON.stringify(d)
     });
 
-    const act = (type, value) => post("/api/act", { token, type, value });
+    function flash(text, isErr = false) {
+      const el = $("#status");
+      if (!el) return;
+      el.textContent = text;
+      el.style.color = isErr ? "#ff8d85" : "#46d6a5";
+      clearTimeout(statusTimer);
+      statusTimer = setTimeout(() => { el.textContent = ""; }, 2200);
+    }
+
+    async function act(type, value) {
+      try {
+        const r = await post("/api/act", { token, type, value });
+        if (!r.ok) {
+          const d = await r.json().catch(() => ({}));
+          flash(d.error || `Errore server (${r.status})`, true);
+          return false;
+        }
+        if (type === "letter") flash(`Lettera ${value} inviata!`);
+        else if (type === "solve") flash("Soluzione inviata!");
+        return true;
+      } catch (e) {
+        flash("Connessione persa con il PC.", true);
+        return false;
+      }
+    }
 
     $("#join").onsubmit = async e => {
       e.preventDefault();
@@ -138,7 +170,9 @@
 
     $("#af").onsubmit = e => {
       e.preventDefault();
-      act("solve", $("#ans").value);
+      const val = $("#ans").value.trim();
+      if (!val) return;
+      act("solve", val);
       $("#ans").value = "";
     };
 
@@ -215,6 +249,7 @@
       if (v.nextFinal) add(ui, v.nextFinal, () => act("nextFinal"));
 
       $("#af").hidden = !v.answer;
+      $("#ans").placeholder = v.answerLabel || "Scrivi la risposta";
       if (!v.answer) $("#ans").value = "";
     }
 
