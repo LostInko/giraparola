@@ -87,6 +87,22 @@
     #time { font-size: 20px; color: #46d6a5; margin: 4px 0; }
     #err { color: #ff8d85; min-height: 1.2em; }
     #status { min-height: 1.2em; font-size: 15px; margin: 6px 0; }
+   
+    .m-btn { display: block; width: 100%; max-width: 360px; margin: 10px auto; padding: 14px 16px; }
+    .m-btn.safe { background: #46d6a5; color: #07261c; }
+    .m-btn.risk { background: #7b3fa0; color: #ffc83d; border: 2px solid #ffc83d; }
+    .m-card-btn {
+      display: inline-flex; flex-direction: column; align-items: center; justify-content: center;
+      width: 132px; height: 170px; margin: 8px;
+      background: linear-gradient(160deg, #5d2b8a, #24123b);
+      color: #ffc83d; border: 3px solid #ffc83d; border-radius: 14px; font-size: 20px;
+    }
+    .vowel-pill {
+      display: inline-block; margin: 4px auto 0; padding: 4px 12px;
+      border-radius: 99px; background: #0f4f3c; border: 2px solid #46d6a5;
+      color: #a8ffe1; font-size: 13px; letter-spacing: .04em;
+    }
+  
   </style>
 </head>
 <body>
@@ -120,6 +136,11 @@
 
     let token = "", last = "", statusTimer = null;
     try { token = localStorage.getItem("gp_token") || ""; } catch (e) {}
+
+    try {
+      const qPin = new URLSearchParams(location.search).get("pin");
+      if (qPin) $("#pin").value = qPin;
+    } catch (e) {}
 
     const post = (u, d) => fetch(u, {
       method: "POST",
@@ -220,9 +241,21 @@
 
       if (v.spin) add(ui, "Gira la ruota", () => act("spin"));
 
-      if (v.mystery) {
-        add(ui, "Tieni i soldi", () => act("mystery", false));
-        add(ui, "Apri la busta", () => act("mystery", true));
+      if (v.mysteryDecide) {
+        add(ui, `Rifiuta · +${v.mysteryDecide.safe} € sicuri`, () => act("mystery", false), "m-btn safe");
+        add(ui, "Accetta Mistero (2 carte coperte)", () => act("mystery", true), "m-btn risk");
+      }
+
+      if (v.mysteryPick) {
+        add(ui, "❓ Carta 1", () => act("mysteryCard", 0), "m-card-btn");
+        add(ui, "❓ Carta 2", () => act("mysteryCard", 1), "m-card-btn");
+      }
+
+      if (v.vowelReady) {
+        const vp = document.createElement("div");
+        vp.className = "vowel-pill";
+        vp.textContent = `VOCALI DISPONIBILI · ${v.vowelPrice} €`;
+        ui.append(vp);
       }
 
       if (v.envChoices && v.envChoices.length) {

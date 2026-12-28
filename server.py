@@ -21,6 +21,7 @@ LOCK = threading.Lock()
 STATIC_FILES = {
     "/style.css": ("style.css", "text/css"),
     "/phrases.js": ("phrases.js", "application/javascript"),
+    "/hard_phrases.js": ("hard_phrases.js", "application/javascript"),
     "/game.js": ("game.js", "application/javascript"),
 }
 
@@ -106,7 +107,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/info":
             if not self.is_host():
                 return self.send({"error": "Host non autorizzato"}, code=403)
-            self.send({"url": f"http://{lan_ip()}:{PORT}/play", "pin": PIN})
+            url = f"http://{lan_ip()}:{PORT}/play"
+            self.send({"url": url, "qrUrl": f"{url}?pin={PIN}", "pin": PIN})
         elif path == "/api/me":
             token = unquote(query)
             with LOCK:
