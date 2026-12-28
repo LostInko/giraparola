@@ -242,8 +242,8 @@
       if (v.spin) add(ui, "Gira la ruota", () => act("spin"));
 
       if (v.mysteryDecide) {
-        add(ui, `Rifiuta · +${v.mysteryDecide.safe} € sicuri`, () => act("mystery", false), "m-btn safe");
-        add(ui, "Accetta Mistero (2 carte coperte)", () => act("mystery", true), "m-btn risk");
+        add(ui, `SICURO · +${v.mysteryDecide.safe} € / lett.`, () => act("mystery", false), "m-btn safe");
+        add(ui, "RISCHIA · 2 Carte", () => act("mystery", true), "m-btn risk");
       }
 
       if (v.mysteryPick) {

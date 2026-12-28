@@ -17,3 +17,11 @@ venv/
 # Logs & local environment secrets
 *.log
 .env
+
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+.giraparola.log
+.giraparola.pid
+launchers/ubuntu/Giraparola.desktop

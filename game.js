@@ -274,8 +274,20 @@ addEventListener("pointerdown", () => { ensureAC(); bgmTick(); }, { passive: tru
 let paused = false, G = null, R = null, names = [], angle = 0, net = null, hostGen = 0, leadToken = 0;
 
 const VOWEL = () => (G && G.vow) || 500;
-const preset = h => ({ hard: h, secs: h ? 30 : 0, fin: h ? 25 : 35, buzzs: h ? 45 : 60 });
+const DIFF_META = [
+  { label: "Bimbi", sub: "Frasi semplici · senza limite" },
+  { label: "Medio", sub: "Frasi classiche · senza limite" },
+  { label: "Difficile", sub: "Medie + ultra difficili · 15s / 30s" }
+];
 
+const preset = d => {
+  const diff = [0, 1, 2].includes(+d) ? +d : 2;
+  if (diff === 0) return { diff, hard: 0, secs: 0, letterSecs: 0, fin: 45, buzzs: 60, vow: 300 };
+  if (diff === 1) return { diff, hard: 0, secs: 0, letterSecs: 0, fin: 35, buzzs: 45, vow: 500 };
+  return { diff, hard: 1, secs: 15, letterSecs: 30, fin: 25, buzzs: 30, vow: 500 };
+};
+
+const moveLimit = () => (R && R.step === "letter" ? G.letterSecs : G.secs);
 /* Helper: return next non-conductor player index (stays on sole contestant when N === 2) */
 function nextContestant(cur, cond) {
   const n = G.p.length;
@@ -355,22 +367,35 @@ function boardCells(text) {
 function pick(kind) {
   let used = load("gp_used") || [];
   const all = [];
+  const diff = typeof G.diff === "number" ? G.diff : (G.hard ? 2 : 1);
+  const hasKids = typeof KIDS_BANK !== "undefined";
   const hasHard = typeof HARD_BANK !== "undefined";
 
   if (kind === "mondo") {
-    MONDO.forEach(p => all.push(["In giro per il mondo", p]));
-    if (G.hard && hasHard) {
-      ["Geografia e luoghi", "Viaggi, tradizioni e cultura"].forEach(cat => {
-        (HARD_BANK[cat] || []).forEach(p => all.push([cat, p]));
-      });
+    if (diff === 0 && hasKids && typeof KIDS_MONDO !== "undefined") {
+      KIDS_MONDO.forEach(p => all.push(["In giro per il mondo", p]));
+    } else {
+      MONDO.forEach(p => all.push(["In giro per il mondo", p]));
+      if (diff === 2 && hasHard) {
+        ["Geografia e luoghi", "Viaggi, tradizioni e cultura"].forEach(cat => {
+          (HARD_BANK[cat] || []).forEach(p => all.push([cat, p]));
+        });
+      }
     }
   } else {
     G.custom.forEach(c => all.push(c));
-    if (G.hard && hasHard) {
-      // Hard mode pulls from ALL 19 HARD_BANK categories (370 phrases) across rounds & finale
-      for (const k in HARD_BANK) HARD_BANK[k].forEach(p => all.push([k, p]));
-    } else {
+    if (diff === 0 && hasKids) {
+      // Bimbi: kids phrases only
+      for (const k in KIDS_BANK) KIDS_BANK[k].forEach(p => all.push([k, p]));
+    } else if (diff === 1) {
+      // Medio: standard BANK only (excludes KIDS_BANK)
       for (const k in BANK) BANK[k].forEach(p => all.push([k, p]));
+    } else {
+      // Difficile: includes Medium (BANK) + all 370 ultra-hard (HARD_BANK)
+      for (const k in BANK) BANK[k].forEach(p => all.push([k, p]));
+      if (hasHard) {
+        for (const k in HARD_BANK) HARD_BANK[k].forEach(p => all.push([k, p]));
+      }
     }
   }
 
@@ -474,6 +499,7 @@ function crossword(list) {
 
 /* ---------- 5. Show progression & phase starters ---------- */
 function go(next) {
+  stopTutorial();
   G.first = G.first || 0;
   G.block = G.block || 1;
   G.m = G.m || 1;
@@ -541,7 +567,7 @@ function startRound() {
     mode: "round",
     turn,
     conductor,
-    pcKeys: true, // PC works as conductor fallback; non-conductor phones remain strictly locked
+    pcKeys: !net, 
     step: "choose",
     solving: null,
     revealing: null,
@@ -740,11 +766,9 @@ function guess(l, fromPhone = false) {
   R.revealing = { letter: l, phase: "show", count: n, again, isVow: v, by: byName, active: p.n };
   render();
 
-  // Hold the giant letter on screen long enough to read clearly from across the room
   setTimeout(() => {
     if (R !== me || !R.revealing) return;
 
-    // Already called AND present on the board -> no penalty, no extra money, choose again
     if (alreadyPresent) {
       R.revealing.phase = "repeat";
       tone(440, .1, 0, "triangle", .12);
@@ -782,7 +806,7 @@ function guess(l, fromPhone = false) {
     setTimeout(() => {
       if (R !== me) return;
       R.revealing = null;
-      render(); // Close splash overlay before writing tiles one by one
+      render();
 
       const stepMs = rm ? 80 : Math.min(420, Math.max(230, Math.round(1800 / hits.length)));
       hits.forEach((pos, idx) => {
@@ -803,30 +827,13 @@ function guess(l, fromPhone = false) {
       setTimeout(() => {
         if (R !== me) return;
         R.shown.add(l);
-        if (!v) {
-          const t = R.value;
-          if (t === "MISTERO") {
-            const safe = 500 * n;
-            const win = (p.pot + safe) * 2;
-            R.step = "mystery";
-            R.mysteryN = n;
-            R.mysterySafe = safe;
-            R.mysteryWin = win;
-            R.mysteryCards = shuffle(["bonus", "bankrupt"]);
-            R.mysteryPick = -1;
-            R.msg = `MISTERO! ${n} ${l}. ${p.n}, dì al conduttore: ${fmt(safe)} sicuri o rischi le 2 carte coperte?`;
-            R.key = null;
-            render();
-            return;
-          }
-          p.pot += t * n;
-        }
+        if (!v) p.pot += R.value * n;
         R.step = "choose";
         R.msg = `${n} ${l} sul tabellone!`;
         R.key = null;
         render();
       }, hits.length * stepMs + (rm ? 180 : 600));
-    }, rm ? 550 : 1650);
+    }, rm ? 450 : 1200);
   }, rm ? 450 : 1200);
 }
 
@@ -834,16 +841,16 @@ function mysteryDecision(accept) {
   if (!R || R.step !== "mystery" || R.revealing) return;
   const p = G.p[R.turn];
   if (!accept) {
-    p.pot += R.mysterySafe;
-    R.step = "choose";
-    R.msg = `${p.n} rifiuta il Mistero e incassa ${fmt(R.mysterySafe)} sicuri!`;
+    R.value = 500;
+    R.step = "letter";
+    R.msg = `${p.n} va sul sicuro: chiama una consonante (500 € / lett.)`;
     R.key = null;
     snd.ding(0);
     render();
     return;
   }
   R.step = "mysteryCards";
-  R.msg = `${p.n} accetta il Mistero! Scegli 1 delle 2 carte coperte: BONUS ${fmt(R.mysteryWin)} o BANCAROTTA!`;
+  R.msg = `${p.n}, scegli 1 carta!`;
   tone(520, .14, 0, "triangle", .18);
   render();
 }
@@ -858,11 +865,11 @@ function pickMysteryCard(idx) {
 
   if (outcome === "bonus") {
     p.pot = R.mysteryWin;
-    R.msg = `CARTA ${idx + 1}: BONUS! Montepremi raddoppiato a ${fmt(R.mysteryWin)}!`;
+    R.msg = `BONUS! ${fmt(R.mysteryWin)}!`;
     snd.win();
     confetti(65);
   } else {
-    R.msg = `CARTA ${idx + 1}: BANCAROTTA! Tutto a zero.`;
+    R.msg = "BANCAROTTA! 0 €.";
     snd.crac();
   }
   render();
@@ -878,13 +885,20 @@ function pickMysteryCard(idx) {
       p.pot = 0;
       nextTurn("Carta mistero: bancarotta!");
     }
-  }, reducedMotion() ? 1000 : 2800);
+  }, reducedMotion() ? 900 : 2300);
 }
 
 /* ---------- 7. Solving, buzzers, toss-up, crossword & 3-game finale ---------- */
 function canSolve() {
   return !!R && !R.over && !R.busy && !R.revealing && R.solving == null &&
     R.mode === "round" && !isMysteryStep();
+}
+
+function clockOf() {
+  if (!R || R.over || R.busy || R.revealing || R.mode === "choice" || isMysteryStep()) return null;
+  if (R.mode === "final") return R.phase === "guess" ? "time" : null;
+  if (R.mode === "toss" || R.mode === "cross") return R.solving != null ? "ans" : null;
+  return moveLimit() ? "left" : null;
 }
 
 function startSolve() {
@@ -1116,14 +1130,6 @@ function pickFinalEnvelope(k) {
 }
 
 /* ---------- 8. Unified 1-second clock ---------- */
-function clockOf() {
-  if (!R || R.over || R.busy || R.revealing || R.mode === "choice" || isMysteryStep()) return null;
-  if (R.mode === "final") return R.phase === "guess" ? "time" : null;
-  if (R.mode === "toss" || R.mode === "cross") return R.solving != null ? "ans" : null;
-  return G.secs ? "left" : null;
-}
-
-
 setInterval(() => {
   if (paused || !G || !R || R.over || R.revealing) return;
   const k = clockOf();
@@ -1215,8 +1221,8 @@ function boardHTML() {
     </div>`;
   }
 
-  const { cols, cells } = boardCells(R.text);
-  return `<div class="board${cols > 14 ? " wide" : ""}" style="--bc:${cols}" aria-label="Tabellone">` + cells.map((ch, pos) => {
+  const { cols, rows, cells } = boardCells(R.text);
+  return `<div class="board${cols > 14 ? " wide" : ""}" style="--bc:${cols};--br:${rows}" aria-label="Tabellone">` + cells.map((ch, pos) => {
     if (!ch || ch === " ") return '<div class="tile"></div>';
     const b = base(ch), isL = b >= "A" && b <= "Z";
     const visible = !isL || R.all || R.shown.has(b) || (R.shownPos && R.shownPos.has(pos));
@@ -1241,18 +1247,29 @@ function keysHTML() {
     return `<button data-l="${l}" class="${cls.join(" ")}" ${dis ? "disabled" : ""}>${l}</button>`;
   }).join("");
 
+  if (tvLocked) {
+    return `<div class="keys-wrap compact">
+      <div class="keys-note">
+        <span>Tastiera sul telefono di <b style="color:var(--gold)">${E(G.p[R.conductor].n)}</b></span>
+        <button type="button" class="ghost" id="toggle-pc">Mostra tastiera PC</button>
+      </div>
+      ${showUsed && R.called.size ? `<div class="usedline">Uscite: <b>${[...R.called].sort().join(" ")}</b></div>` : ""}
+    </div>`;
+  }
+
   let note = "";
   if (hasNetCond) {
     note = `<div class="keys-note">
-      <span>${tvLocked ? `Tastiera PC bloccata · usa il telefono di <b style="color:var(--gold)">${E(G.p[R.conductor].n)}</b>` : `Tastiera PC attiva · conduttore: <b style="color:var(--gold)">${E(G.p[R.conductor].n)}</b>`}</span>
-      <button type="button" class="ghost" id="toggle-pc">${tvLocked ? "Sblocca tastiera PC" : "Blocca tastiera PC"}</button>
+      <span>Tastiera PC attiva · conduttore: <b style="color:var(--gold)">${E(G.p[R.conductor].n)}</b></span>
+      <button type="button" class="ghost" id="toggle-pc">Nascondi tastiera PC</button>
     </div>`;
   }
 
   const usedLine = showUsed && R.called.size
-    ? `<div class="usedline">Lettere già dette: <b>${[...R.called].sort().join("  ")}</b></div>`
+    ? `<div class="usedline">Uscite: <b>${[...R.called].sort().join(" ")}</b></div>`
     : "";
-  return `<div class="keys-wrap">${note}<div class="keys${tvLocked ? " locked" : ""}">${buttons}</div>${usedLine}</div>`;
+  return `<div class="keys-wrap">${note}<div class="keys">${buttons}</div>${usedLine}</div>`;
+  
 }
 
 function splashHTML() {
@@ -1310,27 +1327,19 @@ const btn = (id, label, on = true, isGo) => `<button id="${id}" ${isGo ? 'class=
 
 function vowelPanelHTML() {
   if (R.mode !== "round" || R.over || R.solving != null || isMysteryStep()) return "";
-  const hasNetCond = R.conductor >= 0 && !!net;
-  const tvLocked = hasNetCond && !R.pcKeys;
+  const tvLocked = R.conductor >= 0 && !!net && !R.pcKeys;
   const p = G.p[R.turn];
-
-  if (!left(true)) {
-    return `<div class="vowel-banner empty">Tutte le vocali sono già uscite sul tabellone</div>`;
+  if (!left(true)) return `<div class="vowel-banner empty">Tutte le vocali uscite</div>`;
+  if (!canBuyVowel()) {
+    return R.step === "choose" && p.pot < VOWEL()
+      ? `<div class="vowel-banner locked">Vocali da ${fmt(VOWEL())}</div>`
+      : "";
   }
-  if (R.step === "choose" && p.pot < VOWEL()) {
-    return `<div class="vowel-banner locked">Vocali: servono ${fmt(VOWEL())} per comprarne una</div>`;
-  }
-  if (!canBuyVowel()) return "";
-
   const pills = [...VOW].map(l => {
     const used = !G.hard && R.called.has(l);
-    const dis = tvLocked || !canLetter(l);
-    return `<button type="button" data-l="${l}" class="v-pill${used ? " used" : ""}" ${dis ? "disabled" : ""}>${l}</button>`;
+    return `<button type="button" data-l="${l}" class="v-pill${used ? " used" : ""}" ${tvLocked || !canLetter(l) ? "disabled" : ""}>${l}</button>`;
   }).join("");
-  return `<div class="vowel-banner ready">
-    <div class="v-title">VOCALI · ${fmt(VOWEL())}</div>
-    <div class="v-pills">${pills}</div>
-  </div>`;
+  return `<div class="vowel-banner ready"><span class="v-title">VOCALI · ${fmt(VOWEL())}</span><div class="v-pills">${pills}</div></div>`;
 }
 
 function mysteryPanelHTML() {
@@ -1338,16 +1347,22 @@ function mysteryPanelHTML() {
   const condName = R.conductor >= 0 ? G.p[R.conductor].n : p.n;
 
   if (R.step === "mystery") {
-    return `<div class="mystery-box">
-      <div class="m-badge">COS'È IL MISTERO?</div>
-      <p><b>${E(p.n)}</b> ha trovato <b>${R.mysteryN}</b> volta/e la lettera. Scegli a voce e fallo segnare a <b>${E(condName)}</b>:</p>
-      <div class="m-split">
-        <div class="m-opt safe"><b>Gioca sicuro</b><span>Incassi subito <b>+${fmt(R.mysterySafe)}</b> (500 € × ${R.mysteryN})</span></div>
-        <div class="m-opt risk"><b>Tenta la sorte</b><span>Scegli 1 di 2 carte coperte: <b>BONUS ${fmt(R.mysteryWin)}</b> oppure <b>BANCAROTTA</b> (0 €)</span></div>
-      </div>
-      <div class="row">
-        ${btn("keep", `Rifiuta · +${fmt(R.mysterySafe)} sicuri`, true, true)}
-        ${btn("open", "Accetta Mistero (mostra 2 carte)")}
+    return `<div class="mystery-overlay" role="dialog" aria-modal="true" aria-label="Mistero">
+      <div class="mystery-modal">
+        <div class="m-badge">MISTERO</div>
+        <div class="m-sub"><b>${E(p.n)}</b> · Segna <b>${E(condName)}</b></div>
+        <div class="m-choice-row">
+          <button type="button" class="m-choice safe" id="keep">
+            <span class="mc-ico">🛡️</span>
+            <span class="mc-title">SICURO</span>
+            <span class="mc-val">+500 € / lett.</span>
+          </button>
+          <button type="button" class="m-choice risk" id="open">
+            <span class="mc-ico">🎴</span>
+            <span class="mc-title">RISCHIA</span>
+            <span class="mc-val">BONUS ${fmt(R.mysteryWin)} o 0 €</span>
+          </button>
+        </div>
       </div>
     </div>`;
   }
@@ -1366,13 +1381,16 @@ function mysteryPanelHTML() {
     return `<div class="mcard open ${type}${picked ? " picked" : ""}">
       <span class="mc-ico">${isBonus ? "💰" : "💀"}</span>
       <span class="mc-res">${isBonus ? `BONUS<br>${fmt(R.mysteryWin)}` : "BANCAROTTA<br>0 €"}</span>
-      <span class="mc-label">${picked ? "SCELTA" : "Altra carta"}</span>
+      <span class="mc-label">${picked ? "SCELTA" : "Altra"}</span>
     </div>`;
   }).join("");
 
-  return `<div class="mystery-box">
-    <div class="m-badge">${revealed ? "RISULTATO MISTERO" : "SCEGLI UNA CARTA COPERTA"}</div>
-    <div class="m-cards">${cards}</div>
+  return `<div class="mystery-overlay" role="dialog" aria-modal="true" aria-label="Carte Mistero">
+    <div class="mystery-modal">
+      <div class="m-badge">${revealed ? "RISULTATO" : "SCEGLI 1 CARTA"}</div>
+      <div class="m-sub"><b>${E(p.n)}</b></div>
+      <div class="m-cards">${cards}</div>
+    </div>
   </div>`;
 }
 
@@ -1399,7 +1417,7 @@ function controls() {
     return answerHTML('<button type="button" id="cancel">Annulla</button>');
   }
 
-  if (isMysteryStep()) return mysteryPanelHTML();
+  if (isMysteryStep()) return "";
 
   return `<div class="row">${btn("spin", "Gira la ruota", !R.busy && !R.revealing && R.step === "choose" && left(false), true)}${btn("solve", "Risolvi", canSolve())}</div>` +
     vowelPanelHTML() + keysHTML();
@@ -1493,7 +1511,7 @@ function render() {
 
   const prev = $("#ans") ? $("#ans").value : "";
   const k = [R.turn, R.step, R.called && R.called.size, R.solving != null, R.busy, R.msg].join("|");
-  if (R.mode === "round" && k !== R.key) { R.key = k; R.left = G.secs; }
+  if (R.mode === "round" && k !== R.key) { R.key = k; R.left = moveLimit(); }
 
   const useWheel = R.mode === "round";
   const condBadge = R.mode === "round" && R.conductor >= 0
@@ -1506,21 +1524,24 @@ function render() {
     ? ""
     : boardHTML();
 
-  app.innerHTML = `<div class="screen">
+  const ck = clockOf();
+  const clockChip = ck ? `<div class="clockchip"><b id="clock">${R[ck]}</b>s <button type="button" data-more>+15s</button></div>` : "";
+
+  app.innerHTML = `<div class="screen game">
     ${header()}
     <main class="${useWheel ? "" : "nowheel"}">
       ${useWheel ? `<div class="wheelbox"><canvas id="wheel" aria-label="Ruota"></canvas><div class="pointer"></div></div>` : ""}
       <div class="right">
         ${envStrip}
-        <div class="cat-row"><div class="cat">${E(R.cat)}</div>${condBadge}</div>
+        <div class="cat-row"><div class="cat">${E(R.cat)}</div>${condBadge}${clockChip}</div>
         ${mainBoard}
         <div class="msg" role="status">${E(R.msg)}</div>
-        ${clockOf() ? clockHTML(R[clockOf()]) : ""}
         ${controls()}
       </div>
     </main>
     ${pods()}
     ${splashHTML()}
+    ${isMysteryStep() ? mysteryPanelHTML() : ""}
   </div>`;
 
   R.fresh = new Set();
@@ -1591,9 +1612,11 @@ function planText(cfg = readCfg()) {
 }
 
 function setup() {
+  stopTutorial();
   leadToken++;
   G = null; R = null; paused = false;
   const old = load("gp_game");
+  let selDiff = 2;
 
   app.innerHTML = `<div class="screen center">
     <h1 class="logo">GIRAPAROLA</h1>
@@ -1607,12 +1630,13 @@ function setup() {
       </form>
       <div class="row" id="list"></div>
       <div class="plan-note" id="plan">${planText()}</div>
-      <label class="row">Difficoltà
-        <select id="diff">
-          <option value="1" selected>Difficile</option>
-          <option value="0">Normale</option>
-        </select>
-      </label>
+      <div class="diff-pick" role="radiogroup" aria-label="Difficoltà frasi">
+        ${DIFF_META.map((d, idx) => `
+          <button type="button" class="diff-card${idx === 2 ? " active" : ""}" data-diff="${idx}">
+            <b>${d.label}</b>
+            <small>${d.sub}</small>
+          </button>`).join("")}
+      </div>
       <details>
         <summary>Personalizza i round (impostazione standard attiva)</summary>
         <div class="cfg-grid">
@@ -1637,7 +1661,10 @@ function setup() {
       </details>
       <button class="go" id="start">Inizia lo show</button>
       ${old ? '<button id="res">Riprendi l\'ultima partita</button>' : ""}
-      <button type="button" class="ghost" id="bmus-setup">${musicOn ? "Musica accesa" : "Musica spenta"}</button>
+      <div class="row">
+        <button type="button" class="ghost" id="btut">Tutorial rapido</button>
+        <button type="button" class="ghost" id="bmus-setup">${musicOn ? "Musica accesa" : "Musica spenta"}</button>
+      </div>
       <div id="err" role="alert"></div>
     </div>
   </div>`;
@@ -1645,6 +1672,15 @@ function setup() {
   $("#own").value = load("gp_own") || "";
   list();
   joinInfo();
+
+  app.querySelectorAll("[data-diff]").forEach(b => {
+    b.onclick = () => {
+      selDiff = +b.dataset.diff;
+      app.querySelectorAll("[data-diff]").forEach(x => x.classList.toggle("active", +x.dataset.diff === selDiff));
+    };
+  });
+  $("#btut").onclick = () => intro(true);
+
   ["#c-toss", "#c-round", "#c-blocks", "#c-cross", "#c-final"].forEach(s => {
     $(s).onchange = () => { $("#plan").textContent = planText(); };
   });
@@ -1676,7 +1712,7 @@ function setup() {
 
     G = {
       p: names.map(n => ({ n, tot: 0, pot: 0, wins: 0 })),
-      ...preset(+$("#diff").value),
+      ...preset(selDiff),
       cfg,
       block: 1,
       m: 1,
@@ -1685,7 +1721,7 @@ function setup() {
       hist: [],
       custom
     };
-    intro();
+    intro(false);
   };
 
   if (old) {
@@ -1694,6 +1730,8 @@ function setup() {
       G.block = G.block || 1;
       G.m = G.m || 1;
       G.cfg = { ...DEFAULT_CFG, ...(G.cfg || {}) };
+      if (typeof G.diff !== "number") G.diff = G.hard ? 2 : 1;
+      if (typeof G.letterSecs !== "number") G.letterSecs = G.secs;
       if (typeof G.condOffset !== "number") G.condOffset = null;
       G.p.forEach(p => { p.wins = p.wins || 0; });
       if (G.next === "speed") G.next = "choice";
@@ -1740,46 +1778,118 @@ function joinInfo() {
     <img class="qr" src="${qrSrc}" alt="QR per collegare il telefono" onerror="this.hidden=true">
   </div>`;
 }
-function intro() {
+
+let tutTimer = null;
+
+function stopTutorial() {
+  if (tutTimer) {
+    clearInterval(tutTimer);
+    tutTimer = null;
+  }
+}
+
+const TUT_SLIDES = [
+  {
+    tag: "1 · GIRO DEL MONDO",
+    title: "Prenotati per primo",
+    demo: `<div class="tut-mini"><div class="tut-tiles"><span>M</span><span>A</span><span>_</span><span>E</span></div><div class="tut-pill pulse">PRENOTA → +500 €</div></div>`,
+    cap: "Indovina la frase veloce: +500 € e giri per primo la ruota."
+  },
+  {
+    tag: "2 · RUOTA & CONDUTTORE",
+    title: "Uno conduce, gli altri giocano",
+    demo: `<div class="tut-mini"><div class="tut-wheel-dot">600 €</div><span class="tut-arrow">→</span><div class="tut-phone">R</div><span class="tut-arrow">→</span><div class="tut-splash">R!</div></div>`,
+    cap: "Il giocatore chiama a voce la consonante, il Conduttore la preme dal telefono."
+  },
+  {
+    tag: "3 · VOCALI & TEMPO",
+    title: "Occhio al cronometro",
+    demo: `<div class="tut-mini"><div class="tut-pill mint">VOCALI · 500 €</div><div class="tut-pill">Scelta 15s · Lettera 30s</div></div>`,
+    cap: "In Difficile: 15s per scegliere, 30s per chiamare la lettera."
+  },
+  {
+    tag: "4 · MISTERO",
+    title: "Prima della consonante!",
+    demo: `<div class="tut-mini"><div class="tut-card safe">SICURO<br>500 €/l.</div><span class="tut-arrow">o</span><div class="tut-card">?</div><div class="tut-card">?</div></div>`,
+    cap: "Scegli sicuro (500 €/lett.) oppure rischia 1 di 2 carte: Bonus o 0 €."
+  },
+  {
+    tag: "5 · CRUCIVERBA & FINALE",
+    title: "Buste verdi e podio",
+    demo: `<div class="tut-mini"><div class="tut-env won">✓</div><div class="tut-env lost">✗</div><div class="tut-env won">✓</div><span class="tut-arrow">→</span><div class="tut-crown">👑</div></div>`,
+    cap: "Chiude il Cruciverba (500 €/parola) e il Gran Finale o la classifica!"
+  }
+];
+
+function intro(previewOnly = false) {
+  stopTutorial();
   R = null;
-  const n = G.p.length;
-  const letterRule = G.hard
-    ? "Lettere già dette nascoste: ricordatele!"
-    : "Lettere già chiamate segnate in rosso.";
+  let step = 0;
+  let playing = true;
 
-  const cfg = G.cfg || DEFAULT_CFG;
-  const items = [];
-  if (cfg.toss || cfg.round) {
-    const mLabel = n <= 1 ? "1 manche classica" : `${n} manche classiche`;
-    const rText = cfg.toss && cfg.round
-      ? `Ogni round apre con il Giro del mondo (+500 € e primo giro alla ruota!), poi ${mLabel}.`
-      : cfg.toss
-        ? `${cfg.blocks === 1 ? "1 sfida veloce" : `${cfg.blocks} sfide veloci`} del Giro del mondo al pulsante (+500 € ciascuna).`
-        : `${cfg.blocks === 1 ? "1 round" : `${cfg.blocks} round`} da ${mLabel} con la ruota.`;
-    items.push(`<h2>${cfg.blocks === 1 ? "1 Round" : `${cfg.blocks} Round`}</h2>${rText}`);
-  }
-  if (cfg.round) {
-    items.push(`<h2>Il Conduttore</h2>A turno 1 giocatore conduce e ha la tastiera esclusiva: la lettera esplode grande sullo schermo! ${letterRule}`);
-  }
-  if (cfg.cross) {
-    items.push(`<h2>Cruciverba</h2>Sfida al pulsante su griglia numerata: 500 € per parola!`);
-  }
-  if (cfg.final) {
-    items.push(`<h2>Finale o Podio</h2>Scegliete se giocare i 3 giochi per le buste verdi o passare alla classifica stile Kahoot.`);
-  }
+  const paint = () => {
+    const s = TUT_SLIDES[step];
+    app.innerHTML = `<div class="screen center tut-screen">
+      <h1 class="logo" style="font-size:calc(var(--u)*3.4)">GIRAPAROLA</h1>
+      <div class="tut-box">
+        <div class="tut-tag">${s.tag}</div>
+        <h2>${s.title}</h2>
+        ${s.demo}
+        <p class="tut-cap">${s.cap}</p>
+        <div class="tut-bar"><i class="${playing ? "run" : ""}" id="tut-prog"></i></div>
+        <div class="tut-dots">${TUT_SLIDES.map((_, i) => `<button type="button" data-ts="${i}" class="${i === step ? "on" : ""}" aria-label="Slide ${i + 1}"></button>`).join("")}</div>
+        <div class="row">
+          <button type="button" id="t-prev">‹ Indietro</button>
+          <button type="button" id="t-play">${playing ? "Pausa" : "Riprendi"}</button>
+          <button type="button" id="t-next">Avanti ›</button>
+          <button type="button" class="go" id="begin">${previewOnly ? "Torna alla lobby" : "Salta e inizia!"}</button>
+        </div>
+      </div>
+    </div>`;
 
-  app.innerHTML = `<div class="screen center">
-    <h1 class="logo title">GIRAPAROLA</h1>
-    <div class="disp">Benvenuti ${G.p.map(p => E(p.n)).join(", ")}!</div>
-    <ol class="steps">
-      ${items.map((body, idx) => `<li>${body.replace("<h2>", `<h2>${idx + 1}. `)}</li>`).join("")}
-    </ol>
-    <button class="go" id="begin" style="font-size:1.5em">Si comincia!</button>
-  </div>`;
+    const restart = () => {
+      stopTutorial();
+      if (playing) {
+        tutTimer = setInterval(() => {
+          if (!$("#tut-prog")) {
+            stopTutorial();
+            return;
+          }
+          step = (step + 1) % TUT_SLIDES.length;
+          paint();
+        }, 4200);
+      }
+    };
 
-  $("#begin").onclick = startFirstPhase;
-  $("#begin").focus({ preventScroll: true });
-  snd.win();
+    $("#t-prev").onclick = () => {
+      step = (step + TUT_SLIDES.length - 1) % TUT_SLIDES.length;
+      paint();
+    };
+    $("#t-next").onclick = () => {
+      step = (step + 1) % TUT_SLIDES.length;
+      paint();
+    };
+    $("#t-play").onclick = () => {
+      playing = !playing;
+      paint();
+    };
+    app.querySelectorAll("[data-ts]").forEach(b => {
+      b.onclick = () => {
+        step = +b.dataset.ts;
+        paint();
+      };
+    });
+    $("#begin").onclick = () => {
+      stopTutorial();
+      if (previewOnly) setup();
+      else startFirstPhase();
+    };
+
+    restart();
+  };
+
+  paint();
+  if (!previewOnly) snd.win();
 }
 
 function options() {
@@ -1796,10 +1906,11 @@ function options() {
   const body = () => {
     d.innerHTML = `<div class="box" role="dialog" aria-label="Opzioni">
       <h2>Opzioni (gioco in pausa)</h2>
-      ${sel("o-hard", "Difficoltà", [1, 0], G.hard, v => v ? "Difficile" : "Normale")}
+      ${sel("o-diff", "Difficoltà", [0, 1, 2], typeof G.diff === "number" ? G.diff : (G.hard ? 2 : 1), v => DIFF_META[v].label)}
       ${sel("o-mus", "Musica di sottofondo", [0, 0.14, 0.28, 0.45], musicOn ? musicVol : 0, mv)}
-      ${sel("o-secs", "Tempo per mossa", [0, 15, 30, 45, 60, 90, 120], G.secs, s)}
-      ${sel("o-buzzs", "Risposta al pulsante", [20, 30, 45, 60, 75, 90], G.buzzs, s)}
+      ${sel("o-secs", "Tempo scelta azione", [0, 10, 15, 20, 30, 45, 60], G.secs, s)}
+      ${sel("o-letterSecs", "Tempo per lettera", [0, 15, 20, 30, 45, 60], G.letterSecs || 0, s)}
+      ${sel("o-buzzs", "Risposta al pulsante", [15, 20, 30, 45, 60, 75, 90], G.buzzs, s)}
       ${sel("o-fin", "Tempo per gioco finale", [10, 15, 20, 30, 45, 60], G.fin, s)}
       ${sel("o-vow", "Prezzo di una vocale", [200, 300, 500, 750, 1000], VOWEL(), v => v + " €")}
       <button class="go" id="o-ok">Torna al gioco</button>
@@ -1816,13 +1927,13 @@ function options() {
           save("gp_music_vol", musicVol);
           ensureAC();
           updateMusicGain();
-        } else if (k === "hard") {
+        } else if (k === "diff") {
           Object.assign(G, preset(v));
           body();
         } else {
           G[k] = v;
           if (R) {
-            if (k === "secs") R.key = null;
+            if (k === "secs" || k === "letterSecs") R.key = null;
             if (k === "buzzs" && R.solving != null) R.ans = v;
             if (k === "fin" && R.mode === "final" && R.phase === "guess") R.time = v;
           }
@@ -2101,13 +2212,23 @@ function landed(v) {
     nextTurn("BANCAROTTA!");
   } else if (v === "PASSA") {
     fail("PASSA!");
+  } else if (v === "MISTERO") {
+    R.step = "mystery";
+    R.value = 500;
+    R.mysterySafe = 500;
+    R.mysteryWin = (p.pot + 500) * 2;
+    R.mysteryCards = shuffle(["bonus", "bankrupt"]);
+    R.mysteryPick = -1;
+    R.msg = `MISTERO! ${p.n}, decidi prima di chiamare la consonante.`;
+    R.key = null;
+    snd.ding(0);
+    render();
   } else {
     R.step = "letter";
     R.value = v;
-    const condSuffix = R.conductor >= 0 ? ` (La preme ${G.p[R.conductor].n})` : "";
-    R.msg = (v === "MISTERO"
-      ? "MISTERO! Chiama una consonante per aprire la sfida delle 2 carte (500 € × lett. o rischio ×2 / Bancarotta)."
-      : `${fmt(v)} per lettera. Chiama una consonante.`) + condSuffix;
+    const condSuffix = R.conductor >= 0 ? ` (${G.p[R.conductor].n})` : "";
+    R.msg = `${fmt(v)} per lettera. Chiama una consonante!${condSuffix}`;
+    R.key = null;
     snd.ding(0);
     render();
   }
@@ -2193,7 +2314,7 @@ function view(i) {
     return v;
   }
 
- if (R.revealing) {
+  if (R.revealing) {
     v.role = isCond ? "conductor" : (mine ? "active" : "wait");
     v.msg = R.revealing.phase === "repeat"
       ? `La ${R.revealing.letter} è già sul tabellone: scegli di nuovo.`
@@ -2216,10 +2337,10 @@ function view(i) {
 
     if (R.busy) v.hint = `La ruota sta girando per ${activeName}...`;
     else if (R.step === "mystery") {
-      v.mysteryDecide = { safe: R.mysterySafe, win: R.mysteryWin, n: R.mysteryN };
-      v.hint = `Chiedi a ${activeName}: ${fmt(R.mysterySafe)} sicuri oppure 2 carte (BONUS ${fmt(R.mysteryWin)} / Bancarotta)?`;
+      v.mysteryDecide = { safe: R.mysterySafe, win: R.mysteryWin };
+      v.hint = "Chiedi: Sicuro o Rischia?";
     } else if (R.step === "mysteryCards") {
-      v.hint = `${activeName} sta scegliendo una delle 2 carte coperte...`;
+      v.hint = `${activeName} sta scegliendo 1 carta...`;
     } else if (R.step === "mysteryReveal") {
       v.hint = "Apertura carta mistero...";
     } else if (R.solving != null) v.hint = `Scrivi la soluzione detta da ${activeName} e premi Invia.`;
@@ -2239,17 +2360,19 @@ function view(i) {
   v.spin = !R.busy && !R.revealing && R.step === "choose" && left(false);
 
   if (R.step === "mystery") {
-    v.hint = `Dì al conduttore: prendi ${fmt(R.mysterySafe)} sicuri o rischi le 2 carte (BONUS ${fmt(R.mysteryWin)} / Bancarotta)?`;
-    if (R.conductor < 0) v.mysteryDecide = { safe: R.mysterySafe, win: R.mysteryWin, n: R.mysteryN };
+    if (R.conductor < 0) {
+      v.mysteryDecide = { safe: R.mysterySafe, win: R.mysteryWin };
+      v.hint = "Scegli: Sicuro o Rischia?";
+    } else {
+      v.hint = "Dì al conduttore: Sicuro o Rischia?";
+    }
   } else if (R.step === "mysteryCards") {
     v.mysteryPick = true;
-    v.hint = "Scegli una delle 2 carte coperte!";
+    v.hint = "Scegli 1 carta!";
   } else if (R.step === "mysteryReveal") {
     v.hint = "Apertura carta mistero...";
   }
 
-  // Solo mode (1 player) keeps letters and solve input.
-  // In conducted rounds, contestants NEVER get letters or the full-solution form.
   if (R.conductor < 0) {
     v.answer = canSolve() || R.solving === i;
     v.showKeys = !isMysteryStep() && R.solving == null;
@@ -2258,32 +2381,6 @@ function view(i) {
     v.vowelReady = canBuyVowel();
     v.vowelPrice = VOWEL();
   } else if (!isMysteryStep()) {
-    v.answer = false;
-    if (R.busy) v.hint = "La ruota sta girando...";
-    else if (R.step === "letter") v.hint = `Chiama la consonante a voce! La preme ${G.p[R.conductor].n}.`;
-    else if (R.step === "choose" && p.pot >= VOWEL()) v.hint = `Gira la ruota, oppure dì a voce una vocale (${VOWEL()} €) o la soluzione.`;
-    else if (R.step === "choose") v.hint = `Gira la ruota (oppure dì la soluzione a voce a ${G.p[R.conductor].n}).`;
-  }
-  return v;
-
-  if (!mine) {
-    v.msg = `Tocca a ${G.p[R.turn].n}`;
-    v.hint = R.conductor >= 0 ? `Conduce ${G.p[R.conductor].n}` : "";
-    return v;
-  }
-
-  v.role = "active";
-  v.spin = !R.busy && !R.revealing && R.step === "choose" && left(false);
-  v.mystery = R.step === "mystery";
-
-  // Solo mode (1 player) keeps letters and solve input.
-  // In conducted rounds, contestants NEVER get letters or the full-solution form.
-  if (R.conductor < 0) {
-    v.answer = canSolve() || R.solving === i;
-    v.showKeys = R.step !== "mystery" && R.solving == null;
-    v.letters = [...ALPHA].filter(canLetter).join("");
-    v.used = !G.hard ? [...R.called].join("") : "";
-  } else {
     v.answer = false;
     if (R.busy) v.hint = "La ruota sta girando...";
     else if (R.step === "letter") v.hint = `Chiama la consonante a voce! La preme ${G.p[R.conductor].n}.`;

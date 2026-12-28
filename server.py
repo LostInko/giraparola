@@ -23,6 +23,7 @@ STATIC_FILES = {
     "/phrases.js": ("phrases.js", "application/javascript"),
     "/hard_phrases.js": ("hard_phrases.js", "application/javascript"),
     "/game.js": ("game.js", "application/javascript"),
+    "/kids_phrases.js": ("kids_phrases.js", "application/javascript"),
 }
 
 players, views, actions = {}, {}, []
